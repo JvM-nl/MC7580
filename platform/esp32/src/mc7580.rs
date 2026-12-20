@@ -83,17 +83,13 @@ pub async fn wifi_task(wifi: &mut WifiResources, context: &Context) -> ! {
 
 // ---- network scan ----
 
+fn note(context: &Context, args: core::fmt::Arguments<'_>) {
+    context.companion.log(context.platform.now_millis(), args);
+}
+
 /// Looks for networks in the neighbourhood for the settings page. The
-/// controller must be in station mode for this, so it runs before a session
-/// takes the controller over.
-async fn scan_networks(controller: &mut esp_radio::wifi::WifiController<'_>, context: &Context) {
-    if controller
-        .set_config(&Config::Station(StationConfig::default()))
-        .is_err()
-    {
-        warn!("Wi-Fi: scan setup failed");
-        return;
-    }
+/// controller must be in a mode with a station for this.
+async fn scan_only(controller: &mut esp_radio::wifi::WifiController<'_>, context: &Context) {
     match controller.scan_async(&ScanConfig::default()).await {
         Ok(found) => {
             let mut found: Vec<_> = found.into_iter().collect();
@@ -109,10 +105,23 @@ async fn scan_networks(controller: &mut esp_radio::wifi::WifiController<'_>, con
                 }
             }
             info!("Wi-Fi: scan found {} networks", names.len());
+            note(context, format_args!("wifi-scan: {} netwerken gevonden", names.len()));
             context.companion.set_networks(names);
         }
-        Err(error) => warn!("Wi-Fi: scan failed: {}", error),
+        Err(error) => {
+            warn!("Wi-Fi: scan failed: {}", error);
+            note(context, format_args!("wifi-scan mislukt: {:?}", error));
+        }
     }
+}
+
+/// Scan from station mode (before connecting).
+async fn scan_networks(controller: &mut esp_radio::wifi::WifiController<'_>, context: &Context) {
+    if let Err(error) = controller.set_config(&Config::Station(StationConfig::default())) {
+        note(context, format_args!("wifi-scan: station starten mislukt: {:?}", error));
+        return;
+    }
+    scan_only(controller, context).await;
 }
 
 // ---- station ----
@@ -125,7 +134,7 @@ async fn run_station<'a>(
     context: &Context,
 ) {
     scan_networks(&mut controller, context).await;
-    if let Err(error) = controller.set_power_saving(esp_radio::wifi::PowerSaveMode::Minimum) {
+    if let Err(error) = controller.set_power_saving(esp_radio::wifi::PowerSaveMode::None) {
         warn!("Wi-Fi: power saving setup failed: {}", error);
     }
     let mut resources = Box::new(embassy_net::StackResources::<8>::new());
@@ -151,13 +160,19 @@ async fn run_station<'a>(
                 } else {
                     AuthenticationMethod::Wpa2Personal
                 });
-            if controller.set_config(&Config::Station(config)).is_err()
-                || controller.connect_async().await.is_err()
-            {
-                warn!("Wi-Fi: station connection failed");
+            note(context, format_args!("wifi: verbinden met '{}'", ssid));
+            if let Err(error) = controller.set_config(&Config::Station(config)) {
+                note(context, format_args!("wifi: instellen mislukt: {:?}", error));
                 Timer::after_secs(5).await;
                 continue;
             }
+            if let Err(error) = controller.connect_async().await {
+                warn!("Wi-Fi: station connection failed");
+                note(context, format_args!("wifi: verbinden mislukt: {:?}", error));
+                Timer::after_secs(5).await;
+                continue;
+            }
+            note(context, format_args!("wifi: verbonden met het netwerk, wacht op IP-adres"));
             let configured = {
                 let mut wait_config = pin!(stack.wait_config_up());
                 let mut disconnected = pin!(controller.wait_for_disconnect_async());
@@ -173,6 +188,7 @@ async fn run_station<'a>(
                 .await
             };
             if !configured {
+                note(context, format_args!("wifi: verbinding verbroken voor er een IP-adres was"));
                 let _ = controller.disconnect_async().await;
                 Timer::after_secs(5).await;
                 continue;
@@ -183,12 +199,22 @@ async fn run_station<'a>(
                 .set_wifi_status(Some((ssid.clone(), ip)));
             ever_connected.set(true);
             info!("Wi-Fi: connected, address {:?}", ip);
+            note(context, format_args!("wifi: IP-adres {:?}", ip));
 
+            let rescan = Cell::new(false);
             {
                 let mut web = pin!(serve_web(stack, context));
                 let mut ntp = pin!(ntp_loop(stack, context));
                 let mut signal = pin!(context.platform.handle_wifi_signal_requests(&controller));
                 let mut disconnected = pin!(controller.wait_for_disconnect_async());
+                let mut scan_tick = pin!(async {
+                    loop {
+                        Timer::after_secs(1).await;
+                        if context.companion.take_scan_request(context.platform.now_millis()) {
+                            rescan.set(true);
+                        }
+                    }
+                });
                 poll_fn(|cx| {
                     let _ = signal.as_mut().poll(cx);
                     if let Poll::Ready(never) = web.as_mut().poll(cx) {
@@ -196,6 +222,10 @@ async fn run_station<'a>(
                     }
                     if let Poll::Ready(never) = ntp.as_mut().poll(cx) {
                         match never {}
+                    }
+                    let _ = scan_tick.as_mut().poll(cx);
+                    if rescan.get() {
+                        return Poll::Ready(());
                     }
                     let current = stack.config_v4().map(|c| c.address.address());
                     if current != ip || disconnected.as_mut().poll(cx).is_ready() {
@@ -209,7 +239,12 @@ async fn run_station<'a>(
             warn!("Wi-Fi: lost the network; reconnecting");
             let _ = controller.disconnect_async().await;
             context.platform.set_wifi_status(None);
-            Timer::after_secs(5).await;
+            if rescan.get() {
+                rescan.set(false);
+                scan_networks(&mut controller, context).await;
+            } else {
+                Timer::after_secs(5).await;
+            }
         }
     });
     let mut deadline = pin!(Timer::after_secs(STATION_CONNECT_SECONDS));
@@ -237,7 +272,6 @@ async fn run_access_point<'a>(
     context: &Context,
     reboot_when_idle: bool,
 ) {
-    scan_networks(&mut controller, context).await;
     let mut resources = Box::new(embassy_net::StackResources::<6>::new());
     let (stack, mut runner) = embassy_net::new(
         device,
@@ -269,7 +303,9 @@ async fn run_access_point<'a>(
     }
     let mut dhcp = pin!(dhcp_server(&dhcp_socket));
 
-    if let Err(error) = controller.set_config(&Config::AccessPoint(
+    // Access point plus a station, so that scanning stays possible.
+    if let Err(error) = controller.set_config(&Config::AccessPointStation(
+        StationConfig::default(),
         AccessPointConfig::default()
             .with_ssid(AP_SSID)
             .with_ssid_hidden(false)
@@ -282,13 +318,18 @@ async fn run_access_point<'a>(
         return;
     }
     info!("MC7580: access point {} on http://{}/", AP_SSID, OTA_AP_IP);
+    note(context, format_args!("wifi: setup-accesspoint {} gestart", AP_SSID));
+    scan_only(&mut controller, context).await;
 
     let started_ms = context.platform.now_millis();
     context.companion.touch_web(started_ms);
     let mut web = pin!(serve_web(stack, context));
     let mut idle = pin!(async {
         loop {
-            Timer::after_secs(5).await;
+            Timer::after_secs(1).await;
+            if context.companion.take_scan_request(context.platform.now_millis()) {
+                scan_only(&mut controller, context).await;
+            }
             if reboot_when_idle {
                 let last = context.companion.last_web_ms().max(started_ms);
                 if context.platform.now_millis().saturating_sub(last) > AP_IDLE_REBOOT_MS {

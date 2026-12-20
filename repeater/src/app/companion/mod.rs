@@ -654,6 +654,7 @@ fn payload_sig(kind: PayloadKind, payload_bytes: &[u8]) -> [u8; 8] {
 pub struct Companion {
     state: RefCell<State>,
     ap_mode: Cell<bool>,
+    scan_due_ms: Cell<Option<u64>>,
 }
 
 impl Companion {
@@ -673,6 +674,7 @@ impl Companion {
         Self {
             state: RefCell::new(State::new(prefs, store_csv, favs)),
             ap_mode: Cell::new(false),
+            scan_due_ms: Cell::new(None),
         }
     }
 
@@ -697,6 +699,23 @@ impl Companion {
     /// Notes web activity (used by the setup access point's idle timer).
     pub fn touch_web(&self, now_ms: u64) {
         self.state.borrow_mut().last_web_ms = now_ms;
+    }
+
+    /// Asks the Wi-Fi task for a new network scan (a moment from now, so the
+    /// answer to the request still goes out first).
+    pub fn request_scan(&self, now_ms: u64) {
+        self.scan_due_ms.set(Some(now_ms + 1500));
+    }
+
+    /// Whether a requested scan should start now; clears the request.
+    pub fn take_scan_request(&self, now_ms: u64) -> bool {
+        match self.scan_due_ms.get() {
+            Some(due) if now_ms >= due => {
+                self.scan_due_ms.set(None);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Milliseconds since boot of the last request to the web page.

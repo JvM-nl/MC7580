@@ -228,7 +228,7 @@ async fn console<P: Platform, S: Storage>(context: &AppContext<P, S>, command: &
     match command.as_str() {
         "" => String::new(),
         "help" | "?" => String::from(
-            "help      deze lijst\nget tx    zendvermogen in dbm\nset tx N  zendvermogen, -9..22 dbm (herstart nodig)\nstatus    overzicht van de node\nwifi      wifi-gegevens\nradio     radio-instellingen en drukte\nmsgs      aantal opgeslagen berichten\nuptime    hoe lang de node draait\nversion   versie\nreboot    node herstarten\nclear     scherm leegmaken\n",
+            "help      deze lijst\nget tx    zendvermogen in dbm\nset tx N  zendvermogen, -9..22 dbm (herstart nodig)\nstatus    overzicht van de node\nscan      zoek wifi-netwerken opnieuw\nwifi      wifi-gegevens\nradio     radio-instellingen en drukte\nmsgs      aantal opgeslagen berichten\nuptime    hoe lang de node draait\nversion   versie\nreboot    node herstarten\nclear     scherm leegmaken\n",
         ),
         "version" => format!("MC7580 {VERSION}, gebouwd {BUILD_EPOCH} (unix)\n"),
         "uptime" => {
@@ -272,6 +272,10 @@ async fn console<P: Platform, S: Storage>(context: &AppContext<P, S>, command: &
         "get tx" => {
             let tx = context.with_config(|c| c.radio().transmit_power_dbm).await;
             format!("tx {tx} dbm\n")
+        }
+        "scan" => {
+            context.companion.request_scan(now_ms);
+            String::from("scan gestart; kijk over ongeveer 10 seconden in de lijst (de verbinding valt even weg)\n")
         }
         "get cad" => String::from("cad on (altijd aan in deze firmware)\n"),
         other => {
