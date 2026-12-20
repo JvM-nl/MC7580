@@ -370,6 +370,7 @@ async fn api_state<P: Platform, S: Storage>(context: &AppContext<P, S>) -> Respo
     let now_s = context.platform.now_seconds();
     let ntp = context.platform.clock_synced();
 
+    let (heap_total, heap_free) = context.platform.heap_usage().unwrap_or((0, 0));
     let st = c.state().borrow();
     let mut j = String::with_capacity(768);
     j.push_str("{\"name\":\"");
@@ -413,8 +414,17 @@ async fn api_state<P: Platform, S: Storage>(context: &AppContext<P, S>) -> Respo
     json_escape(&mut j, VERSION);
     let _ = write!(
         j,
-        "\",\"gb\":{BUILD_EPOCH},\"ht\":0,\"hf\":0,\"c1\":0,\"c5\":0,\"c15\":0,\"fw\":0,\"fs\":0,\"k0\":0,\"k1\":0,\"nets\":[]}}"
+        "\",\"gb\":{BUILD_EPOCH},\"ht\":{heap_total},\"hf\":{heap_free},\"c1\":0,\"c5\":0,\"c15\":0,\"fw\":0,\"fs\":0,\"k0\":0,\"k1\":0,\"nets\":["
     );
+    for (k, name) in st.nets.iter().enumerate() {
+        if k > 0 {
+            j.push(',');
+        }
+        j.push('"');
+        json_escape(&mut j, name);
+        j.push('"');
+    }
+    j.push_str("]}");
     Response::json(j)
 }
 

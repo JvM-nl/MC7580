@@ -487,6 +487,12 @@ impl Platform for EspPlatform {
         self.request_ota(false);
     }
 
+    fn heap_usage(&self) -> Option<(u32, u32)> {
+        let free = esp_alloc::HEAP.free();
+        let used = esp_alloc::HEAP.used();
+        Some(((free + used) as u32, free as u32))
+    }
+
     fn clock_synced(&self) -> bool {
         heltec::NTP_SYNCED_AFTER_BOOT.load(core::sync::atomic::Ordering::Relaxed)
     }

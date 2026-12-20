@@ -189,6 +189,7 @@ pub(super) struct State {
     log_total: u32,
     restart_at_ms: Option<u64>,
     last_web_ms: u64,
+    pub(super) nets: Vec<String>,
     last_beat_ms: u64,
     browser_clock: bool,
 }
@@ -221,6 +222,7 @@ impl State {
             log_total: 0,
             restart_at_ms: None,
             last_web_ms: 0,
+            nets: Vec::new(),
             last_beat_ms: 0,
             browser_clock: false,
         };
@@ -685,6 +687,11 @@ impl Companion {
 
     pub fn ap_mode(&self) -> bool {
         self.ap_mode.get()
+    }
+
+    /// Stores the names of the networks found by a scan (strongest first).
+    pub fn set_networks(&self, names: Vec<String>) {
+        self.state.borrow_mut().nets = names;
     }
 
     /// Notes web activity (used by the setup access point's idle timer).

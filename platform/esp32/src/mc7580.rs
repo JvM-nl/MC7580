@@ -24,7 +24,7 @@ use embassy_futures::join::join4;
 use embassy_time::{Duration, Timer};
 use embedded_io_async::Write as _;
 use esp_radio::wifi::{
-    AuthenticationMethod, Config, ap::AccessPointConfig, sta::StationConfig,
+    AuthenticationMethod, Config, ScanConfig, ap::AccessPointConfig, sta::StationConfig,
 };
 use mcrs_repeater::{
     Platform as _, VERSION,
@@ -81,6 +81,39 @@ pub async fn wifi_task(wifi: &mut WifiResources, context: &Context) -> ! {
     }
 }
 
+// ---- network scan ----
+
+/// Looks for networks in the neighbourhood for the settings page. The
+/// controller must be in station mode for this, so it runs before a session
+/// takes the controller over.
+async fn scan_networks(controller: &mut esp_radio::wifi::WifiController<'_>, context: &Context) {
+    if controller
+        .set_config(&Config::Station(StationConfig::default()))
+        .is_err()
+    {
+        warn!("Wi-Fi: scan setup failed");
+        return;
+    }
+    match controller.scan_async(&ScanConfig::default()).await {
+        Ok(mut found) => {
+            found.sort_by(|a, b| b.signal_strength.cmp(&a.signal_strength));
+            let mut names: Vec<String> = Vec::new();
+            for network in found {
+                let name = String::from(network.ssid.as_str());
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+                if names.len() >= 20 {
+                    break;
+                }
+            }
+            info!("Wi-Fi: scan found {} networks", names.len());
+            context.companion.set_networks(names);
+        }
+        Err(error) => warn!("Wi-Fi: scan failed: {}", error),
+    }
+}
+
 // ---- station ----
 
 /// Connects to the saved network. Returns only if that fails for a minute;
@@ -90,6 +123,7 @@ async fn run_station<'a>(
     device: esp_radio::wifi::Interface<'a>,
     context: &Context,
 ) {
+    scan_networks(&mut controller, context).await;
     if let Err(error) = controller.set_power_saving(esp_radio::wifi::PowerSaveMode::Minimum) {
         warn!("Wi-Fi: power saving setup failed: {}", error);
     }
@@ -202,6 +236,7 @@ async fn run_access_point<'a>(
     context: &Context,
     reboot_when_idle: bool,
 ) {
+    scan_networks(&mut controller, context).await;
     let mut resources = Box::new(embassy_net::StackResources::<6>::new());
     let (stack, mut runner) = embassy_net::new(
         device,

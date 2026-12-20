@@ -90,6 +90,11 @@ pub trait Platform {
 
     fn random_u32(&self) -> u32;
 
+    /// Heap size and free bytes, where the platform can tell.
+    fn heap_usage(&self) -> Option<(u32, u32)> {
+        None
+    }
+
     /// Whether the wall clock has been set from a network time source.
     fn clock_synced(&self) -> bool {
         false
