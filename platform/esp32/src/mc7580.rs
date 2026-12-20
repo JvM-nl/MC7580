@@ -24,7 +24,7 @@ use embassy_futures::join::join4;
 use embassy_time::{Duration, Timer};
 use embedded_io_async::Write as _;
 use esp_radio::wifi::{
-    AuthenticationMethod, Config, ScanConfig, ap::AccessPointConfig, sta::StationConfig,
+    AuthenticationMethod, Config, ap::AccessPointConfig, scan::ScanConfig, sta::StationConfig,
 };
 use mcrs_repeater::{
     Platform as _, VERSION,
@@ -95,7 +95,8 @@ async fn scan_networks(controller: &mut esp_radio::wifi::WifiController<'_>, con
         return;
     }
     match controller.scan_async(&ScanConfig::default()).await {
-        Ok(mut found) => {
+        Ok(found) => {
+            let mut found: Vec<_> = found.into_iter().collect();
             found.sort_by(|a, b| b.signal_strength.cmp(&a.signal_strength));
             let mut names: Vec<String> = Vec::new();
             for network in found {
