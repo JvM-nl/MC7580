@@ -155,11 +155,8 @@ async fn run_station<'a>(
             let config = StationConfig::default()
                 .with_ssid(ssid.as_str())
                 .with_password(password.clone())
-                .with_auth_method(if password.is_empty() {
-                    AuthenticationMethod::None
-                } else {
-                    AuthenticationMethod::Wpa2Personal
-                });
+                // lowest threshold: accept whatever security the network uses
+                .with_auth_method(AuthenticationMethod::None);
             note(context, format_args!("wifi: verbinden met '{}'", ssid));
             if let Err(error) = controller.set_config(&Config::Station(config)) {
                 note(context, format_args!("wifi: instellen mislukt: {:?}", error));

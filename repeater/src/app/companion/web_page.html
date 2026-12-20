@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="nl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
-<title>DWST</title>
+<title>MC7580</title>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="icon" type="image/png" href="/icon.png">
-<meta name="apple-mobile-web-app-title" content="DWST">
+<meta name="apple-mobile-web-app-title" content="MC7580">
 <style>
-:root{--bg:#fff;--fg:#1b1b1b;--mut:#6b6b6b;--card:#f2f2f4;--acc:#0a6cff;--mine:#dbeaff;--bd:#d9d9de;--bub:#f2f2f4;--lst:#fff;--warn:#fff3cd;--ok:#1a8f3c}
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#6b6b6b;--card:#f2f2f4;--acc:#4a46b0;--btn:#5b57c4;--mine:#5b57c4;--bd:#d9d9de;--bub:#f2f2f4;--lst:#fff;--warn:#fff3cd;--ok:#1a8f3c}
 @media(prefers-color-scheme:light){.row{--nl:36%;--al:88%}}
-@media(prefers-color-scheme:dark){:root{--bg:#111214;--fg:#eee;--mut:#9a9aa2;--card:#1d1e22;--acc:#5b9dff;--bd:#33343a;--bub:#2c2c2e;--lst:#000;--mine:#1b3f73;--warn:#4a3c10;--ok:#4cc46f}}
+@media(prefers-color-scheme:dark){:root{--bg:#111214;--fg:#eee;--mut:#9a9aa2;--card:#1d1e22;--acc:#9a97f2;--btn:#5b57c4;--bd:#33343a;--bub:#2c2c2e;--lst:#000;--mine:#5b57c4;--warn:#4a3c10;--ok:#4cc46f}}
 *{box-sizing:border-box}
 html{height:100%;overflow:hidden}
 body{position:fixed;top:0;left:0;right:0;height:100%;margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;transition:height .25s ease-out,top .25s ease-out}
@@ -26,13 +26,17 @@ header{padding:6px 12px;border-bottom:1px solid var(--bd);background:var(--card)
 .ddn{display:flex;gap:6px;padding:10px 12px;border-top:1px solid var(--bd);background:var(--bg)}
 .ddn input{flex:1;min-width:0}
 .ddf{padding:8px 12px 12px;font-size:11px;line-height:1.35;color:var(--mut);opacity:.8}
-input,select,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px}
-button{background:var(--acc);color:#fff;border:0;cursor:pointer}
+input,select,button,textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px}
+textarea{width:100%;font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+/* 16px keeps iOS from zooming in when a field is tapped; no coloured focus outline, same calm look as the message field */
+input,select,textarea{font-size:16px}
+input:focus,select:focus,textarea:focus,button:focus{outline:0}
+button{background:var(--btn);color:#fff;border:0;cursor:pointer}
 button.sec{background:var(--card);color:var(--fg);border:1px solid var(--bd)}
 #st{font-size:11.5px;color:var(--mut);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #vu{height:3px;margin-top:5px;border-radius:2px;background:var(--bd);overflow:hidden}
 #vu i{display:block;height:100%;width:1%;border-radius:2px;background:#34c759;transition:width .8s ease-out,background-color .8s}
-#idlnk{color:var(--acc);text-decoration:none}
+#idlnk{display:inline-flex;align-items:center;gap:8px;padding:10px 14px;font-size:14px;border-radius:10px;background:var(--card);color:var(--fg);border:1px solid var(--bd)}
 #banner{display:none;background:var(--warn);padding:8px 12px;font-size:14px;flex:none}
 #list{flex:1;min-height:0;background:var(--lst);overflow-y:auto;padding:10px 12px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .row{display:flex;align-items:flex-end;margin:0 0 8px;--nl:70%;--al:30%}
@@ -40,18 +44,24 @@ button.sec{background:var(--card);color:var(--fg);border:1px solid var(--bd)}
 .row.sys{justify-content:center}
 .row.cont{margin-top:-4px}
 .msg{background:var(--bub);border-radius:18px 18px 18px 6px;padding:8px 13px 6px;max-width:88%;word-wrap:break-word;overflow-wrap:anywhere;cursor:pointer}
-.msg.mine{background:var(--mine);border-radius:18px 18px 6px 18px;max-width:88%}
+.msg.mine{background:var(--mine);color:#fff;border-radius:18px 18px 6px 18px;max-width:88%}
+.msg.mine .meta,.msg.mine .ms{color:rgba(255,255,255,.72)}
+.msg.mine .ms.ok{color:#fff}
+.msg.mine .ms.bad{color:#ffc2bd}
 .msg.tome{box-shadow:inset 3px 0 0 var(--acc)}
 .msg.sys{background:none;color:var(--mut);font-size:13px;text-align:center;max-width:100%;cursor:default;padding:4px}
 .head{display:flex;align-items:center;gap:7px;margin-bottom:2px;min-width:0}
-.who{font-weight:600;font-size:15px;color:hsl(var(--h),70%,var(--nl));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who{font-weight:600;font-size:13px;color:hsl(var(--h),70%,var(--nl));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .txt{font-size:16px;line-height:1.4}
 .meta{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 6px;font-size:11px;color:var(--mut);margin-top:2px}
 .ms.ok{color:var(--ok);font-weight:600}
-.men{color:var(--acc);font-weight:600}
+.kv b{font-weight:400;color:var(--mut)}
 .men.me{background:var(--warn);border-radius:4px;padding:0 3px}
-form#snd{position:relative;display:flex;gap:8px;padding:8px 12px;border-top:1px solid var(--bd);background:var(--card);flex:none}
-form#snd input{flex:1;min-width:0}
+form#snd{position:relative;display:flex;gap:8px;align-items:center;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px));background:var(--lst);flex:none}
+form#snd input{flex:1;min-width:0;height:44px;border-radius:22px;padding:0 18px;background:var(--bg)}
+form#snd #atb{flex:none;width:44px;height:44px;padding:0;border-radius:50%;font-size:22px;line-height:1;background:var(--card);border:1px solid var(--bd)}
+form#snd input:focus{outline:0;border-color:var(--bd);caret-color:var(--acc)}   /* same calm look with and without the keyboard */
+form#snd #go{flex:none;width:44px;height:44px;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center}
 #ac{position:absolute;left:12px;right:12px;bottom:100%;max-height:40vh;overflow-y:auto;background:var(--bg);border:1px solid var(--bd);border-radius:10px;box-shadow:0 -2px 10px rgba(0,0,0,.25);z-index:5}
 #ac[hidden]{display:none}
 #ac button{display:block;width:100%;text-align:left;background:none;color:var(--fg);border:0;border-bottom:1px solid var(--bd);border-radius:0;padding:10px 12px}
@@ -110,9 +120,9 @@ small{color:var(--mut)}
 <div id="ac" hidden></div>
 <button type="button" class="sec" id="atb" title="Noem iemand">@</button>
 <input id="txt" placeholder="Bericht naar het kanaal..." maxlength="150" enterkeyhint="send" required>
-<button type="submit" id="go">Stuur</button>
+<button type="submit" id="go" aria-label="Stuur"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
 </form>
-<div id="con"><div id="conh"><span>Log</span><span><button type="button" id="conp">Pauze</button><button type="button" id="conc">Wis</button><button type="button" id="conx" aria-label="Sluiten">✕</button></span></div><pre id="log"></pre><div id="conin"><span>›</span><input id="cmd" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="opdracht, bv. help"></div><pre id="out">Typ help voor de opdrachten.</pre></div>
+<div id="con"><div id="conh"><span>Log</span><span><button type="button" id="conu">Update</button><button type="button" id="conp">Pauze</button><button type="button" id="conc">Wis</button><button type="button" id="conx" aria-label="Sluiten">✕</button></span></div><pre id="log"></pre><div id="conin"><span>›</span><input id="cmd" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="opdracht, bv. help"></div><pre id="out">Typ help voor de opdrachten. Met update open je de firmware-update.</pre></div>
 <div id="ov"><div id="ovh"><span id="ovt"></span><button type="button" id="ovx" aria-label="Sluiten">✕</button></div><div id="ovc"></div></div>
 <div id="cfgbox" hidden>
 <form id="cfg">
@@ -131,9 +141,10 @@ small{color:var(--mut)}
 </div>
 <div class="swrow"><span class="t">Auto herhalen<br><small>Stuurt je bericht opnieuw (na 5 sec, max 3×) als geen repeater het herhaalt</small></span><label class="sw"><input type="checkbox" id="f_ar"><span class="sl"></span></label></div>
 <label>Wifi-netwerk<select id="f_net"></select></label>
+<button type="button" id="f_scan">Zoek opnieuw</button>
 <label>of typ de naam<input name="ssid" id="f_ssid" autocapitalize="off"></label>
 <label>Wifi-wachtwoord <small>(leeg laten = ongewijzigd)</small><input name="pass" id="f_pass" type="password" autocomplete="new-password"></label>
-<p><button type="submit">Opslaan en herstarten</button> <a href="/update">firmware-update</a></p>
+<p><button type="submit">Opslaan en herstarten</button></p>
 <div id="infobox"><p><small id="info"></small></p>
 <p><small id="sys" style="line-height:1.6"></small></p></div>
 </form>
@@ -170,13 +181,13 @@ function stat(el,s,n,r,f){
  el.appendChild(document.createTextNode(statText(s,n,r,f)));
 }
 function fill(el,text){
+ // mentions stay as plain "@[naam]" text, like the rest; only a mention of yourself gets a soft highlight
  const re=/@\[([^\]]+)\]/g;let i=0,m,mine=false;
  while((m=re.exec(text))){
+  if(m[1]!==me)continue;
   if(m.index>i)el.appendChild(document.createTextNode(text.slice(i,m.index)));
-  const s=document.createElement('span');
-  s.className='men'+(m[1]===me?' me':'');s.textContent='@'+m[1];
-  if(m[1]===me)mine=true;
-  el.appendChild(s);i=re.lastIndex;
+  const s=document.createElement('span');s.className='men me';s.textContent=m[0];
+  mine=true;el.appendChild(s);i=re.lastIndex;
  }
  if(i<text.length)el.appendChild(document.createTextNode(text.slice(i)));
  return mine;
@@ -271,11 +282,11 @@ function sysInfo(s){
  const b=s.gb?new Date(s.gb*1000):null;
  const bt=b?String(b.getDate()).padStart(2,'0')+'-'+String(b.getMonth()+1).padStart(2,'0')+'-'+b.getFullYear()+' '+String(b.getHours()).padStart(2,'0')+':'+String(b.getMinutes()).padStart(2,'0'):'onbekend';
  const used=s.ht?Math.round((s.ht-s.hf)*100/s.ht):0;
- $('sys').innerHTML='Versie <b>'+esc(s.gc||'onbekend')+'</b> · gebouwd '+bt+'<br>Uptime '+dur(s.up)+' · RAM geheugen '+used+'%<br>CPU '+Math.round(s.c1/10)+'% (1 min) · '+Math.round(s.c5/10)+'% (5 min) · '+Math.round(s.c15/10)+'% (15 min)<br>Per kern: '+Math.round(s.k0/10)+'% · '+Math.round(s.k1/10)+'%<br>Flash: firmware '+Math.round(s.fw/10)+'% · opslag '+Math.round(s.fs/10)+'%';
+ $('sys').innerHTML='Versie <b>'+esc(s.gc||'onbekend')+'</b> · gebouwd '+bt+'<br>Uptime '+dur(s.up)+' · RAM geheugen '+used+'%<br>CPU '+Math.round(s.c1/10)+'% (1 min) · '+Math.round(s.c5/10)+'% (5 min) · '+Math.round(s.c15/10)+'% (15 min)<br>Per kern: '+Math.round(s.k0/10)+'% · '+Math.round(s.k1/10)+'%<br>Flash: firmware '+Math.round(s.fw/10)+'% · opslag '+Math.round(s.fs/10)+'%<br>IP-adres '+esc(s.ip||'');
 }
 function stline(s){
  let h='';
- h+=s.ap?'eigen netwerk DWST-Setup':'<span title="wifi '+s.wr+' dBm">'+wifiIcon(s.wr)+esc(s.ssid)+'</span>';
+ h+=s.ap?'eigen netwerk MC7580-Setup':'<span title="wifi '+s.wr+' dBm">'+wifiIcon(s.wr)+esc(s.ssid)+'</span>';
  const d=new Date(s.t*1000),hm=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
  h+=' · '+(s.t>1700000000?hm:'--:--')+(s.ntp?' <span class="ok" title="tijd via NTP">✓</span>':' <span class="dim" title="tijd van je browser, nog niet via NTP">~</span>');
  h+=' · '+s.freq+' MHz SF'+s.sf+' BW'+s.bw+' CR'+s.cr;
@@ -305,7 +316,7 @@ async function state(){
    const sel=$('f_net');sel.innerHTML='<option value="">- kies -</option>';
    [...new Set(s.nets)].forEach(n=>{const o=document.createElement('option');o.value=o.textContent=n;sel.appendChild(o)});
   }
-  $('info').innerHTML='<a href="#" id="idlnk" title="Sleutel bewaren of terugzetten">Node-ID: '+esc(s.id)+' ›</a> · '+esc(s.ip);
+  $('info').innerHTML='<button type="button" id="idlnk" title="Sleutel bewaren of terugzetten">🔑 Node-ID '+esc(s.id)+' · sleutel back-up ›</button>';
   $('idlnk').onclick=e=>{e.preventDefault();openIdentity()};
   txt.maxLength=Math.max(20,150-s.name.length);
   $('banner').style.display=(s.ap&&!s.ssid)?'block':'none';
@@ -332,6 +343,13 @@ $('ovx').onclick=()=>{if(ovOpen)history.back();else hideOv()};
 addEventListener('popstate',hideOv);
 $('cog').onclick=()=>openOv('Instellingen',$('cfg'),'cfg',$('cfgbox'));
 $('f_ar').onchange=()=>{fetch('/api/retry',{method:'POST',body:new URLSearchParams({on:$('f_ar').checked?1:0})}).catch(()=>{})};
+$('f_scan').onclick=()=>{const b=$('f_scan');b.disabled=true;b.textContent='Zoeken...';
+ fetch('/api/cmd',{method:'POST',body:new URLSearchParams({c:'scan'})}).catch(()=>{});
+ let n=0;const fill=async()=>{n++;try{const s=await(await fetch('/api/state',{cache:'no-store'})).json();
+  const sel=$('f_net');sel.innerHTML='<option value="">- kies -</option>';
+  [...new Set(s.nets)].forEach(x=>{const o=document.createElement('option');o.value=o.textContent=x;sel.appendChild(o)});
+  b.disabled=false;b.textContent='Zoek opnieuw'}catch(e){if(n<5)setTimeout(fill,4000);else{b.disabled=false;b.textContent='Zoek opnieuw'}}};
+ setTimeout(fill,9000)};
 $('f_net').onchange=e=>{if(e.target.value)$('f_ssid').value=e.target.value};
 
 
@@ -365,10 +383,11 @@ function conOpen(){
 }
 function conClose(){conOn=false;clearTimeout(logTm);$('con').style.display='none';$('cmd').blur()}
 $('conx').onclick=conClose;
+$('conu').onclick=()=>{location.href='/update'};   // firmware update lives here, out of the way
 $('conc').onclick=()=>{$('log').textContent='';$('out').textContent=''};
 $('conp').onclick=()=>{logPause=!logPause;$('conp').textContent=logPause?'Verder':'Pauze'};
 $('infobox').addEventListener('click',e=>{
- if(e.target.closest('a'))return;
+ if(e.target.closest('a,button'))return;
  const n=Date.now();taps=taps.filter(t=>n-t<2000);taps.push(n);
  if(taps.length>=4){taps=[];conOpen()}
 });
@@ -379,6 +398,7 @@ $('cmd').addEventListener('keydown',async e=>{
  if(!c)return;
  const o=$('out');
  if(c.toLowerCase()==='clear'){o.textContent='';return}
+ if(c.toLowerCase()==='update'){location.href='/update';return}
  conAdd(o,'› '+c+'\n',8000);
  try{
   const r=await fetch('/api/cmd',{method:'POST',body:new URLSearchParams({c})});
@@ -393,7 +413,7 @@ function openIdentity(){
  w.textContent='Je private sleutel is je identiteit. Wie hem heeft, kan onder jouw naam berichten sturen. Deel hem nooit en bewaar hem veilig.';
  box.appendChild(w);
  head(box,'Sleutel bewaren');
- const out=document.createElement('textarea');out.readOnly=true;out.rows=4;out.style.cssText='width:100%;display:none;font:12px monospace;margin-top:8px';
+ const out=document.createElement('textarea');out.readOnly=true;out.rows=5;out.style.cssText='display:none;margin-top:8px';
  const msg=document.createElement('div');msg.className='meta';msg.style.margin='6px 0';
  const show=document.createElement('button');show.type='button';show.className='sec';show.textContent='Toon private sleutel';
  const cp=document.createElement('button');cp.type='button';cp.className='sec';cp.textContent='Kopieer';cp.style.display='none';
@@ -421,10 +441,8 @@ function openIdentity(){
  box.appendChild(row);box.appendChild(out);box.appendChild(pubi);box.appendChild(msg);
 
  head(box,'Sleutel terugzetten');
- const inp=document.createElement('textarea');inp.rows=4;inp.placeholder='plak hier je private sleutel (128 tekens)';
- inp.style.cssText='width:100%;font:12px monospace;margin-top:8px';inp.autocapitalize='off';inp.spellcheck=false;
- const file=document.createElement('input');file.type='file';file.accept='.key,.txt,text/plain';file.style.marginTop='8px';
- file.onchange=async()=>{if(file.files[0])inp.value=(await file.files[0].text()).trim()};
+ const inp=document.createElement('textarea');inp.rows=5;inp.placeholder='plak hier je private sleutel (128 tekens)';
+ inp.style.cssText='margin-top:8px';inp.autocapitalize='off';inp.spellcheck=false;
  const imp=document.createElement('button');imp.type='button';imp.textContent='Terugzetten en herstarten';imp.style.marginTop='8px';
  const msg2=document.createElement('div');msg2.className='meta';msg2.style.margin='6px 0';
  let armed=0;
@@ -440,7 +458,7 @@ function openIdentity(){
    setTimeout(()=>location.reload(),9000);
   }catch(e){msg2.textContent='Mislukt, probeer opnieuw.';imp.disabled=false}
  };
- box.appendChild(inp);box.appendChild(file);box.appendChild(imp);box.appendChild(msg2);
+ box.appendChild(inp);box.appendChild(imp);box.appendChild(msg2);
  openOv('Identiteit',box);
 }
 
@@ -467,7 +485,7 @@ async function showMsg(id){
   const j=await r.json();box.innerHTML='';
   const q=document.createElement('div');q.className='quote';q.textContent=j.x;box.appendChild(q);
   kv(box,'Tijd',fmtFull(j.t));
-  const self=(me||'DWST')+' (deze node)';
+  const self=(me||'MC7580')+' (deze node)';
   if(j.k==0){
    kv(box,'Hops',j.h==0?'direct ontvangen, geen repeater ertussen':String(j.h));
    kv(box,'Signaal laatste schakel','SNR '+j.snr+' dB');
@@ -546,7 +564,7 @@ async function refreshSeen(){
 }
 function chips(){
  $('chCh').textContent=(favs.ch.includes(cur.ch)?'⭐ ':'')+(cur.ch||'kanaal')+' ▾';
- $('chRg').textContent=(favs.rg.includes(cur.rg)?'⭐ ':'')+(cur.rg||'geen scope')+' ▾';
+ $('chRg').textContent=(cur.rg||'geen scope')+' ▾';
 }
 function ago(a){return a<0?'':a<60?'zojuist':a<3600?Math.floor(a/60)+' min geleden':Math.floor(a/3600)+' u geleden'}
 function toggleFav(t,n){
@@ -581,18 +599,18 @@ function buildDD(){
  dd.innerHTML='';
  const cnt={},age={};
  (seen[t]||[]).forEach(x=>{cnt[x.n]=x.c;age[x.n]=x.a});
- const fav=favs[t];
+ const fav=t=='rg'?[]:favs[t];   // regions have no favourites: every region you used or heard is simply listed
  const heard=Object.keys(cnt).filter(n=>cnt[n]>0&&!fav.includes(n)).sort((a,b)=>cnt[b]-cnt[a]);
  const before=favs.hd[t].filter(n=>!fav.includes(n)&&!heard.includes(n));
- const wl=favs.wl[t].filter(n=>!fav.includes(n)&&!heard.includes(n)&&!before.includes(n));
+ const wl=[...new Set(t=='rg'?[...favs.rg,...favs.wl.rg]:favs.wl[t])].filter(n=>!fav.includes(n)&&!heard.includes(n)&&!before.includes(n));
  const shown=new Set([...fav,...heard,...before,...wl]);
- const row=(n,rm)=>{
+ const row=n=>{
   const r=document.createElement('div');r.className='ddr'+(n===cur[t]?' cur':'');
   const b=document.createElement('button');b.type='button';b.className='ddp';
   b.appendChild(document.createTextNode((n===cur[t]?'✓ ':'')+(n||'geen scope')));
   if(n&&cnt[n]>0){const m=document.createElement('small');m.textContent=cnt[n]+' pakketten gehoord · '+ago(age[n]);b.appendChild(m)}
   b.onclick=()=>doSwitch(t,n);r.appendChild(b);
-  if(n){const s=document.createElement('button');s.type='button';s.className='dds';s.textContent=favs[t].includes(n)?'⭐':'☆';s.onclick=()=>{toggleFav(t,n);buildDD()};r.appendChild(s)}
+  if(n&&t!='rg'){const s=document.createElement('button');s.type='button';s.className='dds';s.textContent=favs[t].includes(n)?'⭐':'☆';s.onclick=()=>{toggleFav(t,n);buildDD()};r.appendChild(s)}
   if(n&&n!==cur[t]&&!(t==='ch'&&n==='public')){   // trash: forget this name everywhere (tap twice); the current one cannot be removed
    const x=document.createElement('button');x.type='button';x.className='dds';const IC='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';x.innerHTML=IC;x.title='Verwijderen';
    let armed=0;
@@ -605,17 +623,17 @@ function buildDD(){
   else if(n){const ph=document.createElement('button');ph.type='button';ph.className='dds';ph.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24"></svg>';ph.style.visibility='hidden';ph.disabled=true;r.appendChild(ph)}
   return r;
  };
- const sec=(title,list,rm)=>{
+ const sec=(title,list)=>{
   if(!list.length)return;
   const h=document.createElement('div');h.className='ddh';h.textContent=title;dd.appendChild(h);
-  list.forEach(n=>dd.appendChild(row(n,rm)));
+  list.forEach(n=>dd.appendChild(row(n)));
  };
  if(t=='rg')dd.appendChild(row(''));
  if(cur[t]&&!shown.has(cur[t]))sec('Huidig',[cur[t]]);
  sec('⭐ Favorieten',fav);
  sec('Gehoord op de radio',heard);
  sec('Eerder gehoord',before);
- sec('Eerder gebruikt',wl,true);
+ sec('Eerder gebruikt',wl);
  if(!fav.length&&!heard.length&&!before.length&&!wl.length){
   const e=document.createElement('div');e.className='ddf';e.textContent='Nog niets gehoord. Zodra er pakketten van een '+(t=='ch'?'kanaal':'regio')+' binnenkomen, verschijnt die hier vanzelf.';dd.appendChild(e);
  }
@@ -654,26 +672,24 @@ $('snd').onsubmit=async e=>{
  else alert(await r.text());
 };
 
-/* @name suggestions: recently seen senders, newest first */
+/* @name suggestions: recently seen senders, the newest at the bottom (next to the keyboard) */
 function acUpdate(){
  const pos=txt.selectionStart||0,mm=/@([^\s@\[\]]*)$/.exec(txt.value.slice(0,pos));
  if(!mm){ac.hidden=true;return}
- const q=mm[1].toLowerCase(),list=names.filter(n=>n.toLowerCase().includes(q)).slice(0,8);
+ const q=mm[1].toLowerCase(),list=names.filter(n=>n.toLowerCase().includes(q)).slice(0,8).reverse();
  if(!list.length){ac.hidden=true;return}
  ac.innerHTML='';
- list.forEach(n=>{const b=document.createElement('button');b.type='button';b.textContent=n;b.onpointerdown=e=>{e.preventDefault();pick(n,mm.index)};ac.appendChild(b)});
- ac.hidden=false;
+ list.forEach(n=>{const b=document.createElement('button');b.type='button';b.textContent=n;b.onclick=()=>pick(n,mm.index);ac.appendChild(b)});
+ ac.hidden=false;ac.scrollTop=ac.scrollHeight;
 }
-/* the tap that picks a name must not also "click" the message that sits under the list */
-let noClick=false,noClickT=0;
-function swallow(){noClick=true;clearTimeout(noClickT);noClickT=setTimeout(()=>{noClick=false},1500)}
-document.addEventListener('pointerup',()=>{if(noClick){clearTimeout(noClickT);noClickT=setTimeout(()=>{noClick=false},450)}},true);
-document.addEventListener('click',e=>{if(noClick){e.stopPropagation();e.preventDefault()}},true);
+/* picking a name: the list stays under the finger until the tap is complete (click), and a mousedown on it
+   never moves focus, so the on-screen keyboard stays open and nothing underneath gets tapped */
+ac.addEventListener('mousedown',e=>e.preventDefault());
+ac.addEventListener('touchstart',()=>{if(document.activeElement===txt)txt.focus({preventScroll:true})},{passive:true});
 function pick(n,at){
- swallow();
  const pos=txt.selectionStart||txt.value.length,v=txt.value;
  txt.value=v.slice(0,at)+'@['+n+'] '+v.slice(pos);
- const p=at+n.length+4;txt.setSelectionRange(p,p);txt.focus();ac.hidden=true;
+ const p=at+n.length+4;txt.setSelectionRange(p,p);txt.focus({preventScroll:true});ac.hidden=true;
 }
 txt.addEventListener('input',acUpdate);
 txt.addEventListener('click',acUpdate);
