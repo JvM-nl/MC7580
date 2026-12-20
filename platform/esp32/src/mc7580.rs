@@ -133,8 +133,9 @@ async fn run_station<'a>(
     device: esp_radio::wifi::Interface<'a>,
     context: &Context,
 ) {
-    scan_networks(&mut controller, context).await;
-    if let Err(error) = controller.set_power_saving(esp_radio::wifi::PowerSaveMode::None) {
+    // Exactly the sequence of the repeater firmware, which connects fine: no scan
+    // before connecting (a scan can be requested later with the "scan" command).
+    if let Err(error) = controller.set_power_saving(esp_radio::wifi::PowerSaveMode::Minimum) {
         warn!("Wi-Fi: power saving setup failed: {}", error);
     }
     let mut resources = Box::new(embassy_net::StackResources::<8>::new());
@@ -155,8 +156,11 @@ async fn run_station<'a>(
             let config = StationConfig::default()
                 .with_ssid(ssid.as_str())
                 .with_password(password.clone())
-                // lowest threshold: accept whatever security the network uses
-                .with_auth_method(AuthenticationMethod::None);
+                .with_auth_method(if password.is_empty() {
+                    AuthenticationMethod::None
+                } else {
+                    AuthenticationMethod::Wpa2Personal
+                });
             note(context, format_args!("wifi: verbinden met '{}'", ssid));
             if let Err(error) = controller.set_config(&Config::Station(config)) {
                 note(context, format_args!("wifi: instellen mislukt: {:?}", error));
