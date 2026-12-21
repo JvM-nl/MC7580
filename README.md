@@ -4,6 +4,14 @@ Web-chat companion voor de **Heltec V3**, gebaseerd op [MeshCore](https://github
 
 De node draait LoRa-mesh, wifi en een eigen webpagina waarop je kanalen leest en berichten stuurt. Alles draait op de Heltec zelf.
 
+## Let op: gebruik op eigen risico
+Dit is een hobbyproject, aangeboden zoals het is (zie `license.txt`: zonder enige garantie). Gebruik het op eigen risico.
+- Het is onafhankelijk en geen officieel onderdeel van MeshCore.
+- Standaard heeft de node **geen inlog**: iedereen op jouw wifi kan berichten lezen en sturen. Zie "Toegang en vergrendelen" hieronder voor de optionele vergrendeling, en gebruik de node niet op een wifi-netwerk dat je niet vertrouwt.
+- Berichten in de mesh zijn niet privé: iedereen die het kanaal kent, kan ze lezen. Verstuur geen gevoelige informatie.
+- Jij bent zelf verantwoordelijk voor de radio-instellingen (frequentie, zendvermogen en zendtijd) en dat die binnen de regels van jouw land blijven.
+- Een firmware-update of een mislukte flash kan de node tijdelijk onbruikbaar maken. Bewaar je sleutel-back-up (Instellingen → sleutel back-up) voordat je gaat updaten.
+
 ## Wat het doet
 - Chat in hashtag-kanalen en `public`: kanaal en regio-scope wissel je bovenin, met favorieten (de favoriete kanalen worden ook op de achtergrond bewaard)
 - Berichten als bubbels, gegroepeerd per afzender, met dagaanduiding, @-vermeldingen en klikbare links; op een telefoon, tablet of laptop
