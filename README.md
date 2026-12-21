@@ -41,8 +41,21 @@ Verbind met wifi `MC7580-Setup`, ga naar http://192.168.4.1 en kies je netwerk. 
 ## Netwerk en internet
 De wifi wordt alleen lokaal gebruikt: de node verbindt met jouw wifi-netwerk en de webpagina is bereikbaar op het lokale netwerk. De pagina laadt niets van buiten (geen externe scripts, lettertypen of afbeeldingen) en berichten lopen uitsluitend via LoRa, niet via internet.
 
-Het enige dat de node van internet gebruikt is de **kloksynchronisatie via NTP**, zodat berichten de juiste tijd krijgen. Daarvoor worden twee servers gebruikt:
-- `pool.ntp.org`
-- `time.cloudflare.com`
+Het enige dat de node van internet gebruikt is de **kloksynchronisatie via NTP**, zodat berichten de juiste tijd krijgen. Daarvoor worden deze servers gebruikt (Nederlandse tijdservers van SIDN Labs, met de Nederlandse NTP-pool als reserve):
+- `ntppool1.time.nl` en `ntppool2.time.nl` (TimeNL, [time.nl](https://time.nl))
+- `nl.pool.ntp.org` (reserve)
 
 Dat is een kleine UDP-aanvraag op poort 123, na het opstarten en daarna regelmatig. Is er geen internet, dan werkt alles gewoon, alleen staat de klok dan op de tijd van je browser (bij het versturen van een bericht) en toont de statusregel een `~` in plaats van een groen vinkje.
+
+## Privacy
+**In de node (flash):** je instellingen, inclusief het wifi-wachtwoord (niet via de webpagina op te vragen), de identiteitssleutel, de favorieten en het slot (alleen als hash). Berichten staan alleen in het werkgeheugen en zijn na een herstart weg.
+
+**In je browser:** de berichtgeschiedenis per kanaal, je namen en je favorieten staan op jouw apparaat. Een kanaal vergeten wist ook de geschiedenis van dat kanaal.
+
+**Via de radio:** berichten op een openbaar kanaal zoals `public` kan iedereen met een MeshCore-ontvanger lezen, en je naam staat bij elk bericht. De node verstuurt geen adverts en geen locatie.
+
+**Via internet:** alleen NTP voor de klok (zie hierboven). De node zoekt die servernamen op via de DNS van je router; wil je daar een Europese of Nederlandse resolver, stel die dan in op de router. De server ziet het IP-adres van je netwerk, zoals bij elke tijdsynchronisatie.
+
+**Andere websites:** de node weigert opdrachten die een andere website via jouw browser probeert te sturen (ook naar de firmware-upload), en bedient alleen verzoeken die naar het IP-adres, `mc7580.local` of een naam zonder punt gaan. Het IP-adres van bezoekers komt niet in het log.
+
+**Eerste installatie:** het setup-netwerk `MC7580-Setup` is open, het wifi-wachtwoord gaat dus onversleuteld over de lucht. Doe de eerste installatie thuis.

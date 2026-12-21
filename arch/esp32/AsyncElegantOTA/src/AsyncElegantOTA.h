@@ -25,7 +25,7 @@
 
 
 // set by the application: return false to refuse the page and the upload (the node is locked)
-extern bool (*asyncOtaGate)();
+extern bool (*asyncOtaGate)(AsyncWebServerRequest*);
 
 class AsyncElegantOtaClass{
 

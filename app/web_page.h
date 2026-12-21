@@ -4,16 +4,19 @@
 static const char WEB_PAGE[] PROGMEM = R"rawliteral(<!doctype html>
 <html lang="nl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#000000">
+<script>function applyTheme(t){document.documentElement.dataset.theme=t;var m=function(n,v){var e=document.querySelector("meta[name="+n+"]");if(e)e.content=v};m("color-scheme",t);m("theme-color",t==="dark"?"#000000":"#ffffff");m("apple-mobile-web-app-status-bar-style",t==="dark"?"black":"default")}(function(){var t;try{t=localStorage.getItem("dwst_theme")}catch(e){}if(t!=="dark"&&t!=="light")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";applyTheme(t)})()</script>
 <title>MC7580</title>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="icon" type="image/png" href="/icon.png">
 <meta name="apple-mobile-web-app-title" content="MC7580">
 <style>
 :root{--bg:#fff;--fg:#1b1b1b;--mut:#6b6b6b;--card:#f2f2f4;--acc:#4a46b0;--btn:#5b57c4;--mine:#5b57c4;--bd:#d9d9de;--bub:#f2f2f4;--lst:#fff;--warn:#fff3cd;--ok:#1a8f3c}
-@media(prefers-color-scheme:light){.row{--nl:36%;--al:88%}}
-@media(prefers-color-scheme:dark){:root{--bg:#111214;--fg:#eee;--mut:#9a9aa2;--card:#1d1e22;--acc:#9a97f2;--btn:#5b57c4;--bd:#33343a;--bub:#2c2c2e;--lst:#000;--mine:#5b57c4;--warn:#4a3c10;--ok:#4cc46f}}
+:root:not([data-theme=dark]) .row{--nl:36%;--al:88%}
+:root[data-theme=dark]{--bg:#111214;--fg:#eee;--mut:#9a9aa2;--card:#1d1e22;--acc:#9a97f2;--btn:#5b57c4;--bd:#33343a;--bub:#2c2c2e;--lst:#000;--mine:#5b57c4;--warn:#4a3c10;--ok:#4cc46f}
 *{box-sizing:border-box}
 html{height:100%;overflow:hidden;background:var(--lst)}
 body{position:fixed;top:0;left:0;right:0;height:100%;margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
@@ -102,7 +105,7 @@ form#snd #go{flex:none;width:44px;height:44px;padding:0;border-radius:50%;displa
 /* full-screen sheet for settings and message details */
 #con,#ov{--ln:rgba(255,255,255,.16)}
 #con{display:none;position:absolute;top:0;left:0;right:0;bottom:0;z-index:30;background:var(--lst);color:var(--fg);flex-direction:column;font:12px/1.45 ui-monospace,Menlo,monospace}
-@media(prefers-color-scheme:light){#con,#ov{--ln:var(--bd)}}
+:root:not([data-theme=dark]) #con,:root:not([data-theme=dark]) #ov{--ln:var(--bd)}
 #conh{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:var(--card);border-bottom:1px solid var(--ln);font:600 14px -apple-system,system-ui,sans-serif;flex:none}
 #conh button{background:none;border:0;color:var(--fg);font-size:14px;padding:6px 8px}
 .ctab,.cact{display:flex;gap:2px;padding:3px;border-radius:20px;background:rgba(120,120,128,.28);border:1px solid rgba(255,255,255,.1)}
@@ -208,7 +211,7 @@ small{color:var(--mut)}
 <textarea id="txt" rows="1" placeholder="Bericht naar het kanaal..." enterkeyhint="send" autocapitalize="sentences" required></textarea>
 <button type="submit" id="go" aria-label="Stuur"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
 </form>
-<div id="con" class="k-log"><div id="conh"><span class="ctab"><button type="button" id="tlog" class="on">Log</button><button type="button" id="trx">RX</button><button type="button" id="tcli">CLI</button></span><span class="crt"><span class="cact"><button type="button" id="conu">Update</button><button type="button" id="conp">Pauze</button><button type="button" id="conc">Wis</button></span><button type="button" id="conx" aria-label="Sluiten"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div><pre id="log"></pre><div id="rxl"></div><div id="out"></div><form id="conin"><input id="cmd" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="opdracht, bv. help"><button type="submit" id="cgo" aria-label="Stuur"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form></div>
+<div id="con" class="k-cli"><div id="conh"><span class="ctab"><button type="button" id="tcli" class="on">CLI</button><button type="button" id="tlog">Log</button><button type="button" id="trx">RX</button></span><span class="crt"><span class="cact"><button type="button" id="conu">Update</button><button type="button" id="conp">Pauze</button><button type="button" id="conc">Wis</button></span><button type="button" id="conx" aria-label="Sluiten"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div><pre id="log"></pre><div id="rxl"></div><div id="out"></div><form id="conin"><input id="cmd" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="opdracht, bv. help"><button type="submit" id="cgo" aria-label="Stuur"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form></div>
 <div id="ov"><div id="ovh"><span id="ovt"></span><button type="button" id="ovx" aria-label="Sluiten"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div id="ovc"></div></div>
 <div id="cfgbox" hidden>
 <form id="cfg">
@@ -223,6 +226,8 @@ small{color:var(--mut)}
 </div>
 <div class="gl">Berichten</div>
 <div class="grp"><div class="fl swrow"><span class="t" title="Stuurt je bericht opnieuw (na 5 sec, max 3×) als geen repeater het herhaalt">Auto herhalen</span><label class="sw"><input type="checkbox" id="f_ar"><span class="sl"></span></label></div></div>
+<div class="gl">Weergave</div>
+<div class="grp"><div class="fl swrow"><span class="t">Donkere modus</span><label class="sw"><input type="checkbox" id="f_dark"><span class="sl"></span></label></div></div>
 <div class="gl">Wifi</div>
 <div class="grp">
 <label class="fl"><span>Netwerk</span><select id="f_net"></select></label>
@@ -480,6 +485,8 @@ $('ovx').onclick=()=>{if(ovOpen)history.back();else hideOv()};
 addEventListener('popstate',hideOv);
 $('cog').onclick=()=>openOv('Instellingen',$('cfg'),'cfg',$('cfgbox'));
 $('f_ar').onchange=()=>{fetch('/api/retry',{method:'POST',body:new URLSearchParams({on:$('f_ar').checked?1:0})}).catch(()=>{})};
+/* donkere modus: alleen in deze browser bewaard */
+$("f_dark").checked=document.documentElement.dataset.theme==="dark";
 $('f_net').onchange=e=>{if(e.target.value)$('f_ssid').value=e.target.value};
 
 
@@ -509,7 +516,7 @@ async function logPoll(){
 }
 
 /* RX log tab: the packets the radio heard, with the details of the MeshCore app's Rx Log */
-let conTab='log',rxSeq=0;
+let conTab='cli',rxSeq=0;
 const RXR=['TRANSPORT_FLOOD','FLOOD','DIRECT','TRANSPORT_DIRECT'];
 const RXY=['REQUEST','RESPONSE','TEXT_MSG','ACK','ADVERT','GROUP_TEXT','GROUP_DATA','ANON_REQUEST','PATH','TRACE','MULTIPART','CONTROL'];
 function hx(n){return n.toString(16).padStart(2,'0')}
@@ -548,7 +555,7 @@ $('tlog').onclick=()=>conTabSet('log');
 $('trx').onclick=()=>conTabSet('rx');
 $('tcli').onclick=()=>conTabSet('cli');
 function conOpen(){
- closeDD();
+ closeDD();conTabSet("cli");
  $('con').style.display='flex';conOn=true;logPause=false;$('conp').textContent='Pauze';
  logPoll();
 }
@@ -691,7 +698,7 @@ async function showMsg(id){
 
 async function save(fd){
  const r=await fetch('/api/settings',{method:'POST',body:new URLSearchParams(fd)});
- if(r.ok){document.body.innerHTML='<p style="padding:20px">Opgeslagen. De node herstart; deze pagina herlaadt zo. Bij nieuw wifi: zoek het nieuwe adres of ga naar mc7580.local</p>';setTimeout(()=>location.reload(),9000)}
+ if(r.ok){try{localStorage.setItem("dwst_theme",$("f_dark").checked?"dark":"light")}catch(e){}document.body.innerHTML='<p style="padding:20px">Opgeslagen. De node herstart; deze pagina herlaadt zo. Bij nieuw wifi: zoek het nieuwe adres of ga naar mc7580.local</p>';setTimeout(()=>location.reload(),9000)}
  else alert('Opslaan mislukt: '+await r.text());
 }
 $('cfg').onsubmit=e=>{e.preventDefault();save(new FormData($('cfg')))};

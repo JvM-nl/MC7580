@@ -1,7 +1,7 @@
 #include <AsyncElegantOTA.h>
 
 AsyncElegantOtaClass AsyncElegantOTA;
-bool (*asyncOtaGate)() = nullptr;
+bool (*asyncOtaGate)(AsyncWebServerRequest*) = nullptr;
 
 void AsyncElegantOtaClass::setID(const char* id){
     _id = id;
@@ -21,7 +21,7 @@ void AsyncElegantOtaClass::begin(AsyncWebServer *server, const char* username, c
     }
 
     _server->on("/update/identity", HTTP_GET, [&](AsyncWebServerRequest *request){
-        if(asyncOtaGate && !asyncOtaGate()) return request->send(403, "text/plain", "vergrendeld");
+        if(asyncOtaGate && !asyncOtaGate(request)) return request->send(403, "text/plain", "vergrendeld");
         if(_authRequired){
             if(!request->authenticate(_username.c_str(), _password.c_str())){
                 return request->requestAuthentication();
@@ -35,7 +35,7 @@ void AsyncElegantOtaClass::begin(AsyncWebServer *server, const char* username, c
     });
 
     _server->on("/update", HTTP_GET, [&](AsyncWebServerRequest *request){
-        if(asyncOtaGate && !asyncOtaGate()) return request->send(403, "text/plain", "vergrendeld");
+        if(asyncOtaGate && !asyncOtaGate(request)) return request->send(403, "text/plain", "vergrendeld");
         if(_authRequired){
             if(!request->authenticate(_username.c_str(), _password.c_str())){
                 return request->requestAuthentication();
@@ -47,7 +47,7 @@ void AsyncElegantOtaClass::begin(AsyncWebServer *server, const char* username, c
     });
 
     _server->on("/update", HTTP_POST, [&](AsyncWebServerRequest *request) {
-        if(asyncOtaGate && !asyncOtaGate()) return request->send(403, "text/plain", "vergrendeld");
+        if(asyncOtaGate && !asyncOtaGate(request)) return request->send(403, "text/plain", "vergrendeld");
         if(_authRequired){
             if(!request->authenticate(_username.c_str(), _password.c_str())){
                 return request->requestAuthentication();
@@ -57,12 +57,11 @@ void AsyncElegantOtaClass::begin(AsyncWebServer *server, const char* username, c
         // create the response, add header, and send response
         AsyncWebServerResponse *response = request->beginResponse((Update.hasError())?500:200, "text/plain", (Update.hasError())?"FAIL":"OK");
         response->addHeader("Connection", "close");
-        response->addHeader("Access-Control-Allow-Origin", "*");
         request->send(response);
         restart();
     }, [&](AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final) {
         //Upload handler chunks in data
-        if(asyncOtaGate && !asyncOtaGate()) return;   // locked: ignore the data, the answer above says 403
+        if(asyncOtaGate && !asyncOtaGate(request)) return;   // locked: ignore the data, the answer above says 403
         if(_authRequired){
             if(!request->authenticate(_username.c_str(), _password.c_str())){
                 return request->requestAuthentication();

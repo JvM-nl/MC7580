@@ -74,7 +74,7 @@ static float cpu_core[2] = {0, 0};        // percent busy per core, 1 minute ave
 
 /* ------------------------------ CONFIGURATION ------------------------------ */
 
-#define FIRMWARE_VER_TEXT "MC7580 v1.0"
+#define FIRMWARE_VER_TEXT "MC7580 v1.1"
 #ifndef GIT_COMMIT
   #define GIT_COMMIT "onbekend"      // set by scripts/progname.py
 #endif
@@ -908,6 +908,37 @@ static String param(AsyncWebServerRequest* r, const char* name) {
   return String();
 }
 
+// Protection against other websites: a page on the internet could make your browser send commands to this node
+// (or to its firmware upload). A request is refused when the browser says it comes from another site, or when its
+// Origin is not this node itself. The Host name must also be this node (an IP address, mc7580.local or a name
+// without dots): that stops "DNS rebinding", where another site pretends to be the node.
+static bool crossSite(AsyncWebServerRequest* r) {
+  String sf = r->header("Sec-Fetch-Site");
+  if (sf == "cross-site" || sf == "same-site") return true;
+  String h = r->host();
+  if (!h.length()) h = r->header("Host");
+  h.toLowerCase();
+  String o = r->header("Origin");
+  if (o.length()) {
+    int p = o.indexOf("://");
+    if (p >= 0) o = o.substring(p + 3);
+    o.toLowerCase();
+    if (h.length() && o != h) return true;
+  }
+  int c = h.indexOf(':');
+  if (c >= 0) h = h.substring(0, c);
+  if (!h.length() || h.charAt(0) == '[' || c == 0) return false;   // no name, or an IPv6 address
+  bool ip = true;
+  for (unsigned i = 0; i < h.length(); i++) if (!isDigit(h.charAt(i)) && h.charAt(i) != '.') ip = false;
+  if (ip || h.indexOf('.') < 0 || h.endsWith(".local")) return false;
+  return true;
+}
+static bool denyCross(AsyncWebServerRequest* r) {
+  if (!crossSite(r)) return false;
+  r->send(403, "text/plain", "verzoek van een andere website geweigerd");
+  return true;
+}
+
 static void scanNetworks() {
   WiFi.mode(WIFI_STA);
   WiFi.disconnect(true);
@@ -939,7 +970,7 @@ static bool connectWifi() {
 static void startWifi() {
   if (connectWifi()) {
     DLOG.printf("wifi connected: %s\n", WiFi.localIP().toString().c_str());
-    configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+    configTime(0, 0, "ntppool1.time.nl", "ntppool2.time.nl", "nl.pool.ntp.org");
     MDNS.begin("mc7580");   // http://mc7580.local
     for (int i = 0; i < 20 && time(nullptr) < 1700000000; i++) delay(250);   // wait for NTP (max 5 s)
   } else {
@@ -1111,7 +1142,7 @@ static bool channelKnown(const char* name) {
 static bool scopeKnown(const char* name) {
   return !name[0] || strcmp(name, prefs.scope) == 0 || favsHas(name);
 }
-static bool otaGate() { return !isLocked(); }
+static bool otaGate(AsyncWebServerRequest* r) { return !isLocked() && !crossSite(r); }
 static bool lockPwOk(const String& pw) {
   String l = pw;
   l.toLowerCase();
@@ -1276,11 +1307,15 @@ static String runCmd(String c) {
   return o;
 }
 
+// changes with every build, so a new firmware always brings its new page
+static const char PAGE_ETAG[] = "\"" __DATE__ " " __TIME__ "\"";
 static void setupWeb() {
   server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
-    DLOG.printf("[mc7580] GET / from %s\n", r->client()->remoteIP().toString().c_str());
+    DLOG.println("[mc7580] GET /");
+    if (r->header("If-None-Match") == PAGE_ETAG) { r->send(304); return; }   // the browser has this version already
     AsyncWebServerResponse* resp = r->beginResponse_P(200, "text/html", (const uint8_t*)WEB_PAGE, sizeof(WEB_PAGE) - 1);
-    resp->addHeader("Cache-Control", "no-store");
+    resp->addHeader("Cache-Control", "no-cache");
+    resp->addHeader("ETag", PAGE_ETAG);
     r->send(resp);
   });
 
@@ -1353,6 +1388,7 @@ static void setupWeb() {
   });
 
   server.on("/api/cmd", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     if (!r->hasParam("c", true)) { r->send(400, "text/plain", "geen opdracht\n"); return; }
     String c = r->getParam("c", true)->value();
     if (c.length() > 80) { r->send(400, "text/plain", "te lang\n"); return; }
@@ -1483,6 +1519,7 @@ static void setupWeb() {
 
   // identity: show the keys, or replace the identity with a backup (private key, 128 hex characters)
   server.on("/api/id/export", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     if (denyLocked(r)) return;
     uint8_t prv[64];
     the_mesh.exportPrv(prv);
@@ -1493,6 +1530,7 @@ static void setupWeb() {
     r->send(resp);
   });
   server.on("/api/id/import", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     if (denyLocked(r)) return;
     String k = param(r, "k");
     k.trim();
@@ -1516,6 +1554,7 @@ static void setupWeb() {
 
   // favourite channels to listen to and store in the background (comma separated)
   server.on("/api/store", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     if (denyLocked(r)) return;
     String ch = param(r, "ch");
     if (ch.length() > 300) { r->send(400, "text/plain", "te lang"); return; }
@@ -1528,6 +1567,7 @@ static void setupWeb() {
 
   // switch channel and/or region scope on the fly (no restart)
   server.on("/api/switch", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     bool lk = isLocked();                       // locked: only names the node already knows
     if (!lk && lock_on) unlock_until = (millis() + UNLOCK_SECS * 1000UL) | 1;
     if (pending_switch) { r->send(429, "text/plain", "bezig"); return; }
@@ -1577,6 +1617,7 @@ static void setupWeb() {
 
   // names the page wants recognised (comma separated)
   server.on("/api/watch", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     String ch = param(r, "ch"), rg = param(r, "rg");
     if (ch.length() > 900 || rg.length() > 900) { r->send(400, "text/plain", "te lang"); return; }
     watchSet(wch, ch + "," + prefs.channel, true);
@@ -1592,6 +1633,7 @@ static void setupWeb() {
     r->send(200, "application/json", v);
   });
   server.on("/api/favs", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     String v = param(r, "v");
     if (v.length() == 0 || v.length() > 3000) { r->send(400, "text/plain", "ongeldig"); return; }
     if (isLocked()) {                           // locked: removing is fine, a name that is not in the list yet is not
@@ -1614,6 +1656,7 @@ static void setupWeb() {
 
   // auto-repeat settings, applied immediately (no restart)
   server.on("/api/retry", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     if (denyLocked(r)) return;
     retry_prefs.on = param(r, "on").toInt() ? 1 : 0;
     saveRetryPrefs();
@@ -1621,6 +1664,7 @@ static void setupWeb() {
   });
 
   server.on("/api/send", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     String text = param(r, "text");
     text.trim();
     if (text.length() == 0) { r->send(400, "text/plain", "leeg bericht"); return; }
@@ -1633,6 +1677,7 @@ static void setupWeb() {
   });
 
   server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
     if (denyLocked(r)) return;
     if (pending_save) { r->send(429, "text/plain", "bezig"); return; }
     WebPrefs p = prefs;
