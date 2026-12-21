@@ -1,10 +1,2 @@
-**/target
-*.html
-!/tools/migrate-repeater.html
-!/repeater/src/app/companion/web_page.html
+.pio/
 .DS_Store
-/dist
-/fuzz/artifacts
-/fuzz/corpus
-/fuzz/target
-**/.direnv

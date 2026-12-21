@@ -1,0 +1,49 @@
+name: Build MC7580
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio/.cache
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: pip install --upgrade platformio
+      - run: pio run -e MC7580 -t mergebin
+      - name: Bestanden een duidelijke naam geven
+        run: |
+          mkdir dist
+          cp .pio/build/MC7580/MC7580.bin dist/mc7580-upgrade.bin
+          cp .pio/build/MC7580/MC7580-merged.bin dist/mc7580-merged.bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MC7580-heltec-v3
+          path: |
+            dist/mc7580-upgrade.bin
+            dist/mc7580-merged.bin
+          if-no-files-found: error
+      - name: Release (alleen bij een tag zoals v1.0)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FILES="dist/mc7580-upgrade.bin dist/mc7580-merged.bin"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" $FILES --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" $FILES \
+              --title "MC7580 $GITHUB_REF_NAME" --generate-notes
+          fi

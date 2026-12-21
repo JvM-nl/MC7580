@@ -1,122 +1,40 @@
-# MCRS
+# MC7580
 
-MCRS is an alternative and somewhat opinionated MeshCore repeater firmware written in
-Rust using Embassy. It is designed to be fully protocol-compatible with the existing
-MeshCore network and devices, but with several notable improvements over the official
-firmware:
+Web-chat companion voor de **Heltec V3**, gebaseerd op [MeshCore](https://github.com/meshcore-dev/MeshCore) 1.19 (MIT-licentie, zie `license.txt`).
 
-* **Responsive:** The asynchronous task design handles radio, hardware and network
-  activity without polling and without allowing one interface to hold up other interfaces
-  or unrelated tasks. With no busy main loop, the CPU can idle between events, reducing
-  power use and extending battery life.
-* **Hardened:** Extensive error handling and validation, particularly in the packet decoder.
-  Malformed, truncated and deliberately crafted malicious packets are caught and dropped
-  before they can affect repeater state. The packet decoder has been fuzzed extensively
-  to avoid unexpected crashes or side effects.
-* **Considerate:** Channel Activity Detection (CAD) support for avoiding transmitting
-  when the channel is busy, with bounded random backoffs and queued sends to smooth out
-  contention. Accurate airtime calculations feed a rolling budget that enforces the
-  correct duty cycle when configured.
-* **Predictable:** Buffers, queues and internal state have explicit capacities and
-  every access is bounds-checked. Rust is memory-safe by default and prevents situations
-  where one memory region can overflow into another, avoiding silent memory corruption.
+De node draait LoRa-mesh, wifi en een eigen webpagina waarop je kanalen leest en berichten stuurt. Alles draait op de Heltec zelf.
 
-MCRS supports the following features:
+## Wat het doet
+- Chat in hashtag-kanalen en `public`: kanaal en regio-scope wissel je bovenin, met favorieten (de favoriete kanalen worden ook op de achtergrond bewaard)
+- Berichten als bubbels, gegroepeerd per afzender, met dagaanduiding, @-vermeldingen en klikbare links; op een telefoon, tablet of laptop
+- Per bericht het ontvangstpad via de repeaters, en bij je eigen berichten of en hoe vaak een repeater ze herhaald heeft (auto-herhalen is instelbaar)
+- Statusregel met wifi, klok (NTP), radio-instellingen, ontvangst en drukte op het kanaal
+- Berichten staan in het werkgeheugen van de node (200 stuks, verdeeld over de bewaarde kanalen); je browser bewaart daarnaast zelf de laatste berichten per kanaal
+- Instellingen voor naam, radio, wifi, auto-herhalen, back-up en herstel van de sleutel, versie en systeeminfo
+- Console (3 keer tikken op het infovlak onderaan de instellingen) met drie tabbladen: live log, RX-log van alle ontvangen pakketten, en een opdrachtregel (`help` toont de opdrachten)
+- Kleine OLED op de Heltec: de eerste 30 seconden na het opstarten het wifi-netwerk en het adres
+- Geen repeater, geen DM en geen adverts
 
-* Remote management:
-  * Remote configuration and CLI access via remote repeater management.
-  * CLI access also available via serial port and, optionally, via telnet over Wi-Fi.
-* Remote telemetry, including the neighbour list:
-  * Sensors are not yet supported.
-* Regions:
-  * Allow or deny regions and setting the default advert region works using standard `region put`, `region allowf`, `region denyf`, `region save` CLI commands.
-  * Supports `region default` for scoping adverts to a default region.
-  * Supports `region capture` for redirecting unscoped flood traffic that arrives directly to the repeater into the default region scope before repeating.
-* Loop detection:
-  * Four modes: `minimal`, `moderate`, `strict` and `off`.
-* Wi-Fi connectivity:
-  * OTA firmware updates with A/B partitions in either AP or STA mode.
-  * Automatic NTP clock sync in STA mode every hour, avoiding the need for manual clock sync.
-  * Telnet CLI access with `wifi.telnet = true` in STA mode, for easier remote management on trusted networks.
-* Hardware shortcut for sending zero-hop adverts by pressing-and-holding the `PRG`/`USER` button.
-* All Heltec v3/v4/WSL3 images include MQTT support. Configure up to three brokers for packet reporting over Wi-Fi.
+## Toegang en vergrendelen
+Standaard is er **geen inlog**: iedereen die op jouw wifi zit en het adres kent, kan lezen, schrijven en de instellingen wijzigen. Wil je dat niet, zet dan de vergrendeling aan in de console:
+- `lock on <wachtwoord>` vergrendelt. Daarna kan iedereen nog berichten lezen en sturen en wisselen tussen de kanalen en regio's die al bekend zijn; instellingen, sleutel, nieuwe kanalen en regio's, en firmware-updates zijn dan geblokkeerd
+- `unlock <wachtwoord>` ontgrendelt voor 10 minuten (en blijft ontgrendeld zolang je bezig bent); `lock on` vergrendelt direct weer; `lock off` zet de vergrendeling helemaal uit
 
-Note: The storage format is different to the official MeshCore firmware, so a repeater that is switched to this firmware will come up with a fresh configuration and will need to be reconfigured. The default admin password is `meshcore`.
+Dit is een eenvoudige slot voor thuisgebruik en geen echte beveiliging: de verbinding is gewoon http, dus het wachtwoord is op je eigen wifi af te luisteren, en de ontgrendeling geldt voor iedereen op het netwerk, niet alleen voor jouw apparaat.
 
-Note: MCRS currently defaults to the UK frequency 869.618MHz at 62.5KHz BW, SF8, CR8. Overriding this at build-time is still to be done.
+## Bouwen
+GitHub > Actions > **Build MC7580** > Run workflow. Download `MC7580-heltec-v3`:
+- `mc7580-merged.bin`: voor de eerste keer flashen (adres `0x0`)
+- `mc7580-upgrade.bin`: voor updates via de webpagina (`/update`); je instellingen en sleutel blijven bewaard (berichten staan in het werkgeheugen en verdwijnen bij een herstart)
 
-Codex helped to write some, but not all, of this code. Special thanks to the https://coreprotocol.org team as their documentation made this possible. Fuzzing code is provided for the packet decoder.
+## Eerste start
+Verbind met wifi `MC7580-Setup`, ga naar http://192.168.4.1 en kies je netwerk. Daarna bereikbaar op http://mc7580.local.
 
-### Hardware
+## Netwerk en internet
+De wifi wordt alleen lokaal gebruikt: de node verbindt met jouw wifi-netwerk en de webpagina is bereikbaar op het lokale netwerk. De pagina laadt niets van buiten (geen externe scripts, lettertypen of afbeeldingen) en berichten lopen uitsluitend via LoRa, niet via internet.
 
-* Heltec v3: Tested, working.
-* Heltec v4: Tested on v4.3, working, but other board revisions untested.
-* Heltec WSL3: Untested.
-* Heltec T096: Tested, working.
-* Seeed Solar P1: Tested, working.
-* Seeed XIAO nRF52840: Tested, working.
-* RAK4631: Tested, working.
+Het enige dat de node van internet gebruikt is de **kloksynchronisatie via NTP**, zodat berichten de juiste tijd krijgen. Daarvoor worden twee servers gebruikt:
+- `pool.ntp.org`
+- `time.cloudflare.com`
 
-### Importing an existing identity
-
-To keep an existing MeshCore identity, copy the output of its local `get prv.key`
-command and use `set prv.key <hex>` on MCRS, then reboot. The command accepts
-both 64-character seeds and 128-character MeshCore expanded private keys.
-It reports the new public key so you can compare it before rebooting.
-
-Setting a key replaces the previous stored key. `get prv.key` returns the stored
-format; configuration files use `identity.seed` or `identity.expanded`, respectively.
-The running identity changes on reboot.
-
-### Configuration
-
-See [CONFIG.md](CONFIG.md) for more information on configuring an MCRS repeater.
-
-### OTA updates
-
-Start an update with the `ota start` command on the management CLI. `ota status`
-shows how the update stands, and `ota stop` stops it.
-
-On ESP32-based Heltec boards, `ota start` serves the OTA upload page over Wi-Fi on port 80.
-Only `-upgrade.bin` images should be uploaded for OTA.
-
-If connected to an existing Wi-Fi network, the OTA page will become available
-over plain HTTP on port 80 on the connected Wi-Fi network. If Wi-Fi is not
-configured, the repeater will instead start its own Wi-Fi access point and assigns
-itself the IP address `192.168.4.1/24`.
-
-On the nRF52840 boards, `ota start` reboots into the bootloader ([Adafruit_nRF52_Bootloader_OTAFIX](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX)) in OTA mode where the Nordic DFU app may be used to upload a `.zip` image.
-
-### Fuzzing
-
-Fuzzing uses `cargo-fuzz`, which requires nightly Rust:
-
-```sh
-rustup toolchain install nightly
-cargo install cargo-fuzz
-cargo +nightly fuzz run protocol_packet
-cargo +nightly fuzz run protocol_payloads
-```
-
-### Opinions
-
-The firmware has some opinionated defaults when compared to the official repeater firmware:
-
-* Flood adverts are not sent automatically by default. Flooded adverts are extremely wasteful
-  and take up a lot of airtime across long distances, so should be avoided wherever possible.
-* Zero-hop adverts are sent every 4 hours to populate neighbour lists, this is not currently
-  configurable. It is useful to know about repeaters nearby and to be able to see neighbours
-  in repeater telemetry, but we avoid sending information about them too often.
-* The default flood max for flood adverts, both scoped and unscoped, is 3 hops. This is configurable
-  but the default should prevent the spread of flood adverts from going too far.
-* The default flood max for unscoped traffic is 5 hops.
-* There is no default flood max for scoped traffic. We want to encourage regions being used to
-  sufficiently contain flood traffic, as this will be essential to avoid mesh scaling issues.
-* Flood loop detection defaults to `minimal`, which drops at 4/2/1 matches for 1/2/3-byte paths.
-* Guest telemetry access is always allowed without a password. Everyone likes being able to see
-  which repeaters can hear which other repeaters, so that anyone can help to improve coverage
-  when needed.
-
-### Licence
-
-MIT. Copyright © 2026 Neil Alexander.
+Dat is een kleine UDP-aanvraag op poort 123, na het opstarten en daarna regelmatig. Is er geen internet, dan werkt alles gewoon, alleen staat de klok dan op de tijd van je browser (bij het versturen van een bericht) en toont de statusregel een `~` in plaats van een groen vinkje.
