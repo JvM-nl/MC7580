@@ -74,7 +74,7 @@ static float cpu_core[2] = {0, 0};        // percent busy per core, 1 minute ave
 
 /* ------------------------------ CONFIGURATION ------------------------------ */
 
-#define FIRMWARE_VER_TEXT "MC7580 v2.1"
+#define FIRMWARE_VER_TEXT "MC7580 v2.1.1"
 #ifndef GIT_COMMIT
   #define GIT_COMMIT "onbekend"      // set by scripts/progname.py
 #endif
@@ -1564,6 +1564,7 @@ static void setupWeb() {
     j += "\"id\":\"" + String(id) + "\",\"ip\":\"" + ip + "\",";
     j += "\"ar\":" + String(retry_prefs.on ? "true" : "false") + ",\"lk\":" + String(isLocked() ? "true" : "false") + ",";
     j += "\"up\":" + String((unsigned)(millis() / 1000)) + ",";
+    j += "\"gv\":\"" FIRMWARE_VER_TEXT "\",";
     j += "\"gc\":\"" GIT_COMMIT "\",\"gb\":" + String((unsigned long)BUILD_EPOCH) + ",";
     j += "\"ht\":" + String((unsigned)ESP.getHeapSize()) + ",\"hf\":" + String((unsigned)ESP.getFreeHeap()) + ",";
     j += "\"c1\":" + String((int)(cpu_avg[0] * 10)) + ",\"c5\":" + String((int)(cpu_avg[1] * 10)) + ",\"c15\":" + String((int)(cpu_avg[2] * 10)) + ",\"fw\":" + String(flashFwTenths()) + ",\"fs\":" + String(flashFsTenths()) + ",\"fsk\":" + String((unsigned)(SPIFFS.usedBytes() / 1024)) + ",\"k0\":" + String((int)(cpu_core[0] * 10)) + ",\"k1\":" + String((int)(cpu_core[1] * 10)) + ",";

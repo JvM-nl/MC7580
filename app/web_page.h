@@ -302,13 +302,21 @@ small{color:var(--mut)}
 /* calm start: the page fades in once the first messages are in, instead of filling up piece by piece */
 :root{background:var(--bg)}
 body{transition:opacity .35s ease-out}
-body.boot{opacity:0}
+#brandv{text-align:center;padding:14px 0 30px}
+#brandv .bn{font-size:22px;font-weight:700;letter-spacing:.3px;color:var(--fg)}
+#brandv .bn b{font-weight:700;color:#7b78e8}
+#brandv small{display:block;margin-top:4px;color:var(--mut);font-size:13px}
+body>*{transition:opacity .35s ease-out}
+body.boot>*:not(#splash){opacity:0}
+#splash{position:fixed;top:0;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;font:700 36px/1 system-ui,sans-serif;letter-spacing:.5px;color:var(--fg);background:var(--lst);z-index:99;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .35s ease-out,visibility 0s .35s}
+#splash b{font-weight:700;color:#7b78e8;margin-left:2px}
+body.boot #splash{opacity:1;visibility:visible;transition:none}
 /* laptop / wide window: the channel list is always on the left (a third), the chat on the right */
 #rgp{display:none}
 @media(min-width:900px){
  :root{--lw:clamp(300px,33.3vw,440px);--cl:max(16px,calc((100vw - var(--lw) - 780px)/2))}   /* --cl: space left of the chat column's content */
  html{background:var(--lst)}
- body{left:0;right:0;width:auto;margin:0;border:0;display:grid;grid-template-columns:var(--lw) minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto}
+ body{background:var(--lst);left:0;right:0;width:auto;margin:0;border:0;display:grid;grid-template-columns:var(--lw) minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto}
  header{grid-column:1/3;grid-row:1;padding:8px 16px}
  #banner{grid-column:2;grid-row:2}
  #list{grid-column:2;grid-row:3;padding:10px var(--cl)}
@@ -327,7 +335,7 @@ body.boot{opacity:0}
  #st,#vu{margin-left:calc(var(--lw) + var(--cl) - 16px)}   /* status line and activity bar line up with the channel name */
  #st{font-size:13.5px;margin-top:6px}
  #vu{height:4px;margin-top:7px}
- #dd{display:block!important;position:static;grid-column:1;grid-row:2/5;top:auto;left:auto;right:auto;bottom:auto;max-height:none;border-radius:0;box-shadow:none;animation:none!important;transform:none;opacity:1!important;border-right:1px solid var(--bd);background:var(--gb);overflow-y:auto;padding:0 0 16px}
+ #dd{display:block!important;position:static;grid-column:1;grid-row:2/5;top:auto;left:auto;right:auto;bottom:auto;max-height:none;border-radius:0 0 22px 0;margin-bottom:8px;box-shadow:none;animation:none!important;transform:none;opacity:1!important;border-right:1px solid var(--bd);border-bottom:1px solid var(--bd);background:var(--gb);overflow-y:auto;padding:0 0 16px}
  :root[data-theme=dark] #dd{background:var(--gc)}
  #ddb{display:none!important}
  #rgp{display:none;position:absolute;top:60px;left:16px;width:340px;max-height:min(70vh,560px);overflow-y:auto;z-index:16;background:var(--gc);border-radius:20px;padding:0 0 10px;box-shadow:0 0 0 1px rgba(128,128,128,.25),0 16px 48px rgba(0,0,0,.45)}
@@ -346,7 +354,7 @@ body.boot{opacity:0}
  #ov{left:50%;top:50%;right:auto;bottom:auto;transform:translate(calc(-50% + var(--ox,0px)),calc(-50% + var(--oy,0px)));width:min(560px,92vw);height:min(780px,90vh);border-radius:26px;overflow:hidden;box-shadow:0 0 0 1px rgba(128,128,128,.3),0 20px 60px rgba(0,0,0,.5)}
  #con{left:50%;top:50%;right:auto;bottom:auto;transform:translate(calc(-50% + var(--ox,0px)),calc(-50% + var(--oy,0px)));width:var(--cw,min(900px,94vw));height:var(--chh,min(760px,90vh));border-radius:20px;overflow:hidden;box-shadow:0 0 0 1px rgba(128,128,128,.3),0 20px 60px rgba(0,0,0,.5)}
 }
-</style></head><body class="boot">
+</style></head><body class="boot"><div id="splash" aria-hidden="true">MC<b>7580</b></div>
 <header>
 <div class="top">
 <span id="brand" aria-hidden="true">MC<b>7580</b></span>
@@ -397,6 +405,7 @@ body.boot{opacity:0}
 <button type="submit" class="pbtn">Opslaan en herstarten</button>
 <div id="infobox"><p><small id="info"></small></p>
 <p><small id="sys" style="line-height:1.6"></small></p></div>
+<div id="brandv"><div class="bn">MC<b>7580</b></div><small id="bver"></small></div>
 </form>
 </div>
 <script>
@@ -652,7 +661,8 @@ function sysInfo(s){
  const b=s.gb?new Date(s.gb*1000):null;
  const bt=b?String(b.getDate()).padStart(2,'0')+'-'+String(b.getMonth()+1).padStart(2,'0')+'-'+b.getFullYear()+' '+String(b.getHours()).padStart(2,'0')+':'+String(b.getMinutes()).padStart(2,'0'):'onbekend';
  const used=s.ht?Math.round((s.ht-s.hf)*100/s.ht):0;
- $('sys').innerHTML='MC7580 versie <b>'+esc(s.gc||'onbekend')+'</b> · gebouwd '+bt+'<br>Uptime '+dur(s.up)+' · RAM geheugen '+used+'%<br>CPU '+Math.round(s.c1/10)+'% (1 min) · '+Math.round(s.c5/10)+'% (5 min) · '+Math.round(s.c15/10)+'% (15 min)<br>Per kern: '+Math.round(s.k0/10)+'% · '+Math.round(s.k1/10)+'%<br>Flash: firmware '+Math.round(s.fw/10)+'% · opslag '+(s.fs/10).toFixed(1).replace('.',',')+'% ('+s.fsk+' KB)<br>IP-adres '+esc(s.ip||'');
+ $('bver').textContent=s.gv?'versie '+String(s.gv).replace(/^MC7580 v/,''):'';
+ $('sys').innerHTML='Commit <b>'+esc(s.gc||'onbekend')+'</b> · gebouwd '+bt+'<br>Uptime '+dur(s.up)+' · RAM geheugen '+used+'%<br>CPU '+Math.round(s.c1/10)+'% (1 min) · '+Math.round(s.c5/10)+'% (5 min) · '+Math.round(s.c15/10)+'% (15 min)<br>Per kern: '+Math.round(s.k0/10)+'% · '+Math.round(s.k1/10)+'%<br>Flash: firmware '+Math.round(s.fw/10)+'% · opslag '+(s.fs/10).toFixed(1).replace('.',',')+'% ('+s.fsk+' KB)<br>IP-adres '+esc(s.ip||'');
 }
 function stline(s){
  let h='';
