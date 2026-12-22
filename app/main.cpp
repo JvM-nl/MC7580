@@ -74,7 +74,7 @@ static float cpu_core[2] = {0, 0};        // percent busy per core, 1 minute ave
 
 /* ------------------------------ CONFIGURATION ------------------------------ */
 
-#define FIRMWARE_VER_TEXT "MC7580 v1.1"
+#define FIRMWARE_VER_TEXT "MC7580 v0.3.0"
 #ifndef GIT_COMMIT
   #define GIT_COMMIT "onbekend"      // set by scripts/progname.py
 #endif
@@ -194,6 +194,8 @@ struct ChatMsg {
   uint8_t fail;      // own messages: 1 = auto-repeat gave up, no repeater copy ever heard
   uint8_t plen;      // received messages: raw path_len (hash count + hash size bits)
   int8_t snr;        // received messages: SNR of the last hop, x4
+  uint16_t rc;       // transport code of the region (0 = none)
+  uint8_t rg;        // region: 0 = none (no scope), 1 = a scope we do not know, 2.. = rg_tab[rg - 2]
   uint8_t path[MAX_PATH_SIZE];   // repeater hashes the message passed through
   char text[164];
 };
@@ -210,35 +212,58 @@ static ChatMsg* slotOf(uint32_t id) {
   return NULL;
 }
 
-// a slot for a new message of channel `tag`. A free one if there is any; otherwise the oldest message of
-// the channel that holds the most (the new message's channel wins a tie), so channels share the 200 fairly:
-// 1 channel = 200, 2 = 100 each, 3 = 66 each, and a quiet channel does not waste room. Call with mtx held.
+// How much a stored message is worth when the pool of MAX_MSGS is full: 0 = a normal channel, 1 = a favourite
+// (2 is reserved for direct messages, later). The table is filled by purgeExcept() whenever the channel list changes.
+static uint16_t cls_tag[9];
+static uint8_t cls_val[9];
+static int cls_n = 0;
+static uint8_t clsOf(uint16_t tag) {
+  for (int k = 0; k < cls_n; k++) if (cls_tag[k] == tag) return cls_val[k];
+  return 0;
+}
+
+// a slot for a new message. A free one if there is any. Otherwise the oldest message of the least important kind
+// goes: first of the normal channels, then of the favourites, then of the direct messages. Within a kind the oldest
+// message of ALL its channels goes, so a quiet channel keeps its history while a busy one wears out its own.
+// Call with mtx held.
 static ChatMsg* allocSlot(uint16_t tag) {
+  (void)tag;
   for (int i = 0; i < MAX_MSGS; i++) if (msgs[i].id == 0) return &msgs[i];
-  uint16_t tg[10];
-  uint8_t cn[10];
-  int nt = 0;
+  uint8_t low = 255;
   for (int i = 0; i < MAX_MSGS; i++) {
-    int k = 0;
-    while (k < nt && tg[k] != msgs[i].ch) k++;
-    if (k == nt) {
-      if (nt < 10) { tg[nt] = msgs[i].ch; cn[nt] = 0; nt++; }
-      else k = nt - 1;
-    }
-    cn[k]++;
+    uint8_t c = clsOf(msgs[i].ch);
+    if (c < low) low = c;
   }
-  uint16_t victim = tag;
-  uint8_t best = 0;
-  for (int k = 0; k < nt; k++) if (cn[k] > best) { best = cn[k]; victim = tg[k]; }
-  for (int k = 0; k < nt; k++) if (tg[k] == tag && cn[k] == best) victim = tag;
   ChatMsg* o = NULL;
   for (int i = 0; i < MAX_MSGS; i++) {
-    if (msgs[i].ch == victim && (!o || msgs[i].id < o->id)) o = &msgs[i];
+    if (clsOf(msgs[i].ch) == low && (!o || msgs[i].id < o->id)) o = &msgs[i];
   }
   return o ? o : &msgs[0];
 }
 
-static uint32_t addMsg(uint32_t ts, uint8_t hops, uint8_t kind, const char* text, const mesh::Packet* pkt, uint16_t tag) {
+// names of the regions that messages were received or sent in (the details screen shows them). A message holds an index.
+static char rg_tab[8][24];
+static uint8_t rg_next = 0;
+// index for a region name (2..9). Takes the lock itself. When the table is full the oldest name goes and the
+// messages that pointed at it become "unknown region" (1), so a message never shows a wrong name.
+static uint8_t rgIndex(const char* name) {
+  uint8_t idx = 1;
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  for (int i = 0; i < 8; i++)
+    if (strcmp(rg_tab[i], name) == 0) { idx = 2 + i; break; }
+  if (idx == 1) {
+    int i = rg_next;
+    rg_next = (rg_next + 1) % 8;
+    for (int k = 0; k < MAX_MSGS; k++) if (msgs[k].id && msgs[k].rg == 2 + i) msgs[k].rg = 1;
+    strncpy(rg_tab[i], name, 23);
+    rg_tab[i][23] = 0;
+    idx = 2 + i;
+  }
+  xSemaphoreGive(mtx);
+  return idx;
+}
+
+static uint32_t addMsg(uint32_t ts, uint8_t hops, uint8_t kind, const char* text, const mesh::Packet* pkt, uint16_t tag, uint8_t rg = 0, uint16_t rc = 0) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   ChatMsg& m = *allocSlot(tag);
   uint32_t id = next_id++;
@@ -253,6 +278,8 @@ static uint32_t addMsg(uint32_t ts, uint8_t hops, uint8_t kind, const char* text
   m.fail = 0;
   m.plen = 0;
   m.snr = 0;
+  m.rg = rg;
+  m.rc = rc;
   if (pkt) {
     int n = pkt->getPathByteLen();
     if (n > MAX_PATH_SIZE) n = MAX_PATH_SIZE;
@@ -266,9 +293,11 @@ static uint32_t addMsg(uint32_t ts, uint8_t hops, uint8_t kind, const char* text
   return id;
 }
 
-// drop the stored messages of channels that are no longer wanted (not active, not a favourite)
-static void purgeExcept(const uint16_t* keep, int n) {
+// drop the stored messages of channels that are no longer wanted (not active, not on the stored list) and note how much each kept channel is worth
+static void purgeExcept(const uint16_t* keep, const uint8_t* cls, int n) {
   xSemaphoreTake(mtx, portMAX_DELAY);
+  cls_n = n > 9 ? 9 : n;
+  for (int j = 0; j < cls_n; j++) { cls_tag[j] = keep[j]; cls_val[j] = cls[j]; }
   for (int i = 0; i < MAX_MSGS; i++) {
     if (!msgs[i].id) continue;
     bool k = false;
@@ -440,8 +469,9 @@ static void repAdd(const uint8_t* pub_key, const char* name) {
 
 // favourite channels that are listened to (and stored) in the background; the page sends them, kept in flash
 #define STORE_FILE "/storech"
-#define STORE_MAX  7                  // plus the active channel = 8 = MAX_GROUP_CHANNELS
+#define STORE_MAX  8                  // the list may hold the active channel too; at most 8 channels in all = MAX_GROUP_CHANNELS
 static char store_names[STORE_MAX][24];
+static bool store_fav[STORE_MAX];     // favourite (kept longest) or just a channel that was set up
 static int store_n = 0;
 static String store_csv;              // as last applied
 static String store_pending;          // from the web task, taken over by loop()
@@ -450,9 +480,87 @@ static volatile bool pending_store = false;
 // the well-known key of the default "Public" channel (base64 izOH6cXN6mrJ5e26oRXNcg==)
 static const uint8_t PUBLIC_PSK[16] = {0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a, 0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72};
 
-// channel name -> 16 byte key ("public" = fixed key, "#name" = sha256 of the name)
+/* private channels: a channel name can have its own random 16 byte key instead of the key derived from its name.
+   Kept in flash (/keys.txt, one "name=hex" per line). Only the main loop changes them (pending_key). */
+#define KEY_MAX 8
+#define KEY_FILE "/keys.txt"
+static char key_name[KEY_MAX][24];
+static uint8_t key_val[KEY_MAX][16];
+static int key_n = 0;
+
+static int keyFind(const char* name) {
+  for (int i = 0; i < key_n; i++)
+    if (strcmp(key_name[i], name) == 0) return i;
+  return -1;
+}
+
+// val == nullptr removes the key (the channel is then derived from its name again). false = no room.
+static bool keySet(const char* name, const uint8_t* val) {
+  int i = keyFind(name);
+  if (!val) {
+    if (i < 0) return true;
+    for (int k = i; k < key_n - 1; k++) { memcpy(key_name[k], key_name[k + 1], 24); memcpy(key_val[k], key_val[k + 1], 16); }
+    key_n--;
+    return true;
+  }
+  if (i < 0) {
+    if (key_n >= KEY_MAX) return false;
+    i = key_n++;
+    strncpy(key_name[i], name, 23);
+    key_name[i][23] = 0;
+  }
+  memcpy(key_val[i], val, 16);
+  return true;
+}
+
+static void saveKeys() {
+  File f = SPIFFS.open(KEY_FILE, "w");
+  if (!f) return;
+  for (int i = 0; i < key_n; i++) {
+    char h[33];
+    for (int j = 0; j < 16; j++) snprintf(h + 2 * j, 3, "%02x", key_val[i][j]);
+    f.print(key_name[i]);
+    f.print('=');
+    f.println(h);
+  }
+  f.close();
+}
+
+static int keyNib(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+
+static void loadKeys() {
+  key_n = 0;
+  File f = SPIFFS.open(KEY_FILE, "r");
+  if (!f) return;
+  while (f.available() && key_n < KEY_MAX) {
+    String l = f.readStringUntil('\n');
+    l.trim();
+    int e = l.indexOf('=');
+    if (e < 1 || e > 23 || (int)l.length() != e + 33) continue;
+    uint8_t v[16];
+    bool ok = true;
+    for (int i = 0; i < 16 && ok; i++) {
+      int a = keyNib(l[e + 1 + 2 * i]), b = keyNib(l[e + 2 + 2 * i]);
+      if (a < 0 || b < 0) ok = false; else v[i] = (a << 4) | b;
+    }
+    if (!ok) continue;
+    strncpy(key_name[key_n], l.substring(0, e).c_str(), 23);
+    key_name[key_n][23] = 0;
+    memcpy(key_val[key_n], v, 16);
+    key_n++;
+  }
+  f.close();
+}
+
+// channel name -> 16 byte key ("public" = fixed key, a private channel = its own random key, "#name" = sha256 of the name)
 static void channelKey(const char* name, uint8_t* key16) {
   if (strcmp(name, "public") == 0) { memcpy(key16, PUBLIC_PSK, 16); return; }
+  int ki = keyFind(name);
+  if (ki >= 0) { memcpy(key16, key_val[ki], 16); return; }
   mesh::Utils::sha256(key16, 16, (const uint8_t*)name, strlen(name));
 }
 
@@ -471,12 +579,15 @@ static void parseStore(const String& csv) {
     if (comma < 0) comma = csv.length();
     String item = csv.substring(pos, comma);
     pos = comma + 1;
+    bool fv = item.length() && item[0] == '*';   // the page marks favourites with a leading *
+    if (fv) item = item.substring(1);
     char nm[24];
     normName(nm, sizeof(nm), item, true);
     if (!nm[0]) continue;
     bool dup = false;
     for (int i = 0; i < store_n; i++) if (strcmp(store_names[i], nm) == 0) dup = true;
     if (dup) continue;
+    store_fav[store_n] = fv;
     strcpy(store_names[store_n++], nm);
   }
   store_csv = csv;
@@ -633,6 +744,7 @@ static void rxLogAdd(const mesh::Packet* p, int len) {
 class MyMesh : public BaseChatMesh {
   TransportKey scope_key;
   bool has_scope;
+  char cur_scope[32];
   char sender_name[32];
   char cur_channel[32];
 
@@ -676,7 +788,27 @@ protected:
 
   void onChannelMessageRecv(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t timestamp, const char* text) override {
     uint16_t tag = ((uint16_t)channel.secret[0] << 8) | channel.secret[1];
-    addMsg(getRTCClock()->getCurrentTime(), pkt->isRouteDirect() ? 0 : (pkt->path_len & 63), 0, text, pkt, tag);
+    // region: scoped flood packets carry a code; we can name it when it is our own scope or one on the watch list
+    uint8_t rg = 0;
+    if (pkt->hasTransportCodes()) {
+      rg = 1;
+      if (has_scope && scope_key.calcTransportCode(pkt) == pkt->transport_codes[0]) {
+        rg = rgIndex(cur_scope);
+      } else {
+        char found[24];
+        found[0] = 0;
+        xSemaphoreTake(mtx, portMAX_DELAY);
+        for (int i = 0; i < WATCH_MAX && !found[0]; i++) {
+          if (!wrg[i].used) continue;
+          TransportKey k;
+          memcpy(k.key, wrg[i].key, 16);
+          if (k.calcTransportCode(pkt) == pkt->transport_codes[0]) strcpy(found, wrg[i].name);
+        }
+        xSemaphoreGive(mtx);
+        if (found[0]) rg = rgIndex(found);
+      }
+    }
+    addMsg(getRTCClock()->getCurrentTime(), pkt->isRouteDirect() ? 0 : (pkt->path_len & 63), 0, text, pkt, tag, rg, pkt->hasTransportCodes() ? pkt->transport_codes[0] : 0);
   }
 
   bool getCADEnabled() const override { return cad_on; }
@@ -778,6 +910,8 @@ public:
 
     // region scope: key = first 16 bytes of sha256("#region")
     has_scope = scope[0] != 0;
+    strncpy(cur_scope, scope, sizeof(cur_scope) - 1);
+    cur_scope[sizeof(cur_scope) - 1] = 0;
     if (has_scope) {
       char tmp[34];
       snprintf(tmp, sizeof(tmp), "#%s", scope);
@@ -789,8 +923,12 @@ public:
   // slot 0 = the channel we send on, slots 1.. = favourites that are listened to in the background
   void refreshChannels() {
     uint16_t keep[STORE_MAX + 1];
+    uint8_t cls[STORE_MAX + 1];
     int nk = 0;
-    keep[nk++] = active_tag;
+    keep[nk] = active_tag;
+    cls[nk] = 0;
+    for (int i = 0; i < store_n; i++) if (strcmp(store_names[i], cur_channel) == 0 && store_fav[i]) cls[nk] = 1;
+    nk++;
     int idx = 1;
     for (int i = 0; i < store_n && idx < MAX_GROUP_CHANNELS; i++) {
       if (strcmp(store_names[i], cur_channel) == 0) continue;
@@ -799,14 +937,16 @@ public:
       strncpy(cd.name, store_names[i], sizeof(cd.name) - 1);
       channelKey(store_names[i], cd.channel.secret);
       setChannel(idx++, cd);
-      keep[nk++] = tagOf(store_names[i]);
+      keep[nk] = tagOf(store_names[i]);
+      cls[nk] = store_fav[i] ? 1 : 0;
+      nk++;
     }
     for (; idx < MAX_GROUP_CHANNELS; idx++) {
       ChannelDetails cd;
       memset(&cd, 0, sizeof(cd));
       setChannel(idx, cd);
     }
-    purgeExcept(keep, nk);
+    purgeExcept(keep, cls, nk);
   }
 
   const uint8_t* myPubKey() const { return self_id.pub_key; }
@@ -847,6 +987,10 @@ static volatile uint32_t restart_at = 0;
 static uint8_t pending_prv[64];            // identity to import (checked by the web handler, saved by loop())
 static volatile bool pending_idimport = false;
 static volatile bool pending_switch = false;
+static volatile bool pending_key = false;   // a private channel key from the web page
+static char pk_name[24];
+static uint8_t pk_val[16];
+static bool pk_remove = false;
 static char sw_channel[32];
 static char sw_scope[32];
 static bool sw_set_channel = false, sw_set_scope = false;
@@ -961,6 +1105,7 @@ static bool connectWifi() {
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("mc7580");
   WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);   // no wifi power saving: the radio listens all the time, so the web page answers at once instead of waiting for the router's next beacon (about +20 mA; this node runs on USB power)
   WiFi.begin(prefs.ssid, prefs.pass);
   uint32_t t = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t < 20000) delay(250);
@@ -1403,7 +1548,7 @@ static void setupWeb() {
     snprintf(id, sizeof(id), "%02x%02x%02x%02x", the_mesh.myPubKey()[0], the_mesh.myPubKey()[1], the_mesh.myPubKey()[2], the_mesh.myPubKey()[3]);
     String ip = ap_mode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
     String j;
-    j.reserve(1100 + net_list.length());
+    j.reserve(1300 + net_list.length());
     j += "{";
     j += "\"name\":\"" + jsonEsc(prefs.name) + "\",";
     j += "\"channel\":\"" + jsonEsc(prefs.channel) + "\",";
@@ -1422,6 +1567,11 @@ static void setupWeb() {
     j += "\"gc\":\"" GIT_COMMIT "\",\"gb\":" + String((unsigned long)BUILD_EPOCH) + ",";
     j += "\"ht\":" + String((unsigned)ESP.getHeapSize()) + ",\"hf\":" + String((unsigned)ESP.getFreeHeap()) + ",";
     j += "\"c1\":" + String((int)(cpu_avg[0] * 10)) + ",\"c5\":" + String((int)(cpu_avg[1] * 10)) + ",\"c15\":" + String((int)(cpu_avg[2] * 10)) + ",\"fw\":" + String(flashFwTenths()) + ",\"fs\":" + String(flashFsTenths()) + ",\"fsk\":" + String((unsigned)(SPIFFS.usedBytes() / 1024)) + ",\"k0\":" + String((int)(cpu_core[0] * 10)) + ",\"k1\":" + String((int)(cpu_core[1] * 10)) + ",";
+    j += "\"pk\":[";   // names of the private channels (never their keys)
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    for (int i = 0; i < key_n; i++) { if (i) j += ","; j += "\"" + jsonEsc(key_name[i]) + "\""; }
+    xSemaphoreGive(mtx);
+    j += "],";
     j += "\"nets\":" + (net_list.length() ? net_list : String("[]"));
     j += "}";
     r->send(200, "application/json", j);
@@ -1498,6 +1648,10 @@ static void setupWeb() {
     j += ",\"s\":" + String(m.state) + ",\"n\":" + String(m.echo) + ",\"h\":" + String(m.hops);
     j += ",\"r\":" + String(m.retries) + ",\"f\":" + String(m.fail);
     j += ",\"snr\":" + String(m.snr / 4.0f, 1);
+    String g;   // region: "" = no scope, "?" = a scope we cannot name
+    if (m.rg == 1) g = "?";
+    else if (m.rg >= 2 && m.rg < 10) g = jsonEsc(rg_tab[m.rg - 2]);
+    j += ",\"g\":\"" + g + "\",\"c\":" + String(m.rc);
     j += ",\"x\":\"" + jsonEsc(m.text) + "\"";
     j += ",\"p\":" + pathJson(m.plen, m.path);
     j += ",\"e\":[";
@@ -1588,6 +1742,56 @@ static void setupWeb() {
     }
     pending_switch = true;
     r->send(200, "text/plain", "ok");
+  });
+
+  // private channels (the lock in the channel list): set, make or remove the key of a channel.
+  // k = 32 hex characters, "new" (the node makes one) or empty (remove: the channel is open again). The answer is the key.
+  server.on("/api/key", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    if (denyLocked(r)) return;
+    char nm[24];
+    normName(nm, sizeof(nm), param(r, "ch"), true);
+    if (!nm[0] || strcmp(nm, "public") == 0) { r->send(400, "text/plain", "ongeldige kanaalnaam"); return; }
+    String k = param(r, "k");
+    k.trim();
+    k.toLowerCase();
+    uint8_t v[16];
+    bool rm = (k.length() == 0);
+    if (k == "new") {
+      for (int i = 0; i < 16; i += 4) { uint32_t x = esp_random(); memcpy(v + i, &x, 4); }
+    } else if (!rm) {
+      if (k.length() != 32) { r->send(400, "text/plain", "een sleutel heeft 32 hex-tekens"); return; }
+      for (int i = 0; i < 16; i++) {
+        int a = hexVal(k[2 * i]), b = hexVal(k[2 * i + 1]);
+        if (a < 0 || b < 0) { r->send(400, "text/plain", "alleen hex-tekens (0-9, a-f)"); return; }
+        v[i] = (a << 4) | b;
+      }
+    }
+    if (pending_key) { r->send(429, "text/plain", "bezig"); return; }
+    if (!rm && keyFind(nm) < 0 && key_n >= KEY_MAX) { r->send(400, "text/plain", "maximaal 8 privékanalen"); return; }
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    strcpy(pk_name, nm);
+    memcpy(pk_val, v, 16);
+    pk_remove = rm;
+    pending_key = true;
+    xSemaphoreGive(mtx);
+    r->send(200, "text/plain", rm ? String("") : hexStr(v, 16));
+    memset(v, 0, sizeof(v));
+  });
+  // the key of a private channel (empty answer: the channel is not private). A POST, so another website cannot read it.
+  server.on("/api/keyget", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    if (denyLocked(r)) return;
+    char nm[24];
+    normName(nm, sizeof(nm), param(r, "ch"), true);
+    String out;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    int i = keyFind(nm);
+    if (i >= 0) out = hexStr(key_val[i], 16);
+    xSemaphoreGive(mtx);
+    AsyncWebServerResponse* resp = r->beginResponse(200, "text/plain", out);
+    resp->addHeader("Cache-Control", "no-store");
+    r->send(resp);
   });
 
   // channels / regions recognised on the radio (counts since the names were added to the watch list)
@@ -1860,6 +2064,7 @@ void setup() {
   loadReps();
   loadRetryPrefs();
   loadStore();
+  loadKeys();
   loadLock();
 
   the_mesh.begin(SPIFFS, prefs);
@@ -1918,7 +2123,7 @@ void loop() {
     if (the_mesh.sendText(pending_text)) {
       char line[200];
       snprintf(line, sizeof(line), "%s: %s", prefs.name, pending_text);
-      uint32_t id = addMsg(now, 0, 1, line, NULL, active_tag);
+      uint32_t id = addMsg(now, 0, 1, line, NULL, active_tag, prefs.scope[0] ? rgIndex(prefs.scope) : 0);
       echoInit(id);
       the_mesh.trackLast(id);
       retryAdd(id, pending_text);
@@ -1955,6 +2160,23 @@ void loop() {
       saveStore();
       the_mesh.refreshChannels();
     }
+  }
+
+  // private channel key from the web page: keep it, and listen on the channel with its new key
+  if (pending_key) {
+    char nm[24];
+    uint8_t v[16];
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    strcpy(nm, pk_name);
+    memcpy(v, pk_val, 16);
+    bool rm = pk_remove;
+    pending_key = false;
+    keySet(nm, rm ? nullptr : v);
+    xSemaphoreGive(mtx);
+    memset(v, 0, sizeof(v));
+    saveKeys();
+    if (strcmp(nm, prefs.channel) == 0) retryClearAll();   // pending resends were meant for the old key
+    the_mesh.applyChannel(prefs.channel, prefs.scope);
   }
 
   // identity import from the web page: save, then restart (the new identity is read at boot)

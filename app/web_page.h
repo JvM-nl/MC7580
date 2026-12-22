@@ -14,9 +14,9 @@ static const char WEB_PAGE[] PROGMEM = R"rawliteral(<!doctype html>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="icon" type="image/png" href="/icon.png">
 <meta name="apple-mobile-web-app-title" content="MC7580">
 <style>
-:root{--bg:#fff;--fg:#1b1b1b;--mut:#6b6b6b;--card:#f2f2f4;--acc:#4a46b0;--btn:#5b57c4;--mine:#5b57c4;--bd:#d9d9de;--bub:#f2f2f4;--lst:#fff;--warn:#fff3cd;--ok:#1a8f3c}
+:root{--gb:#f2f2f7;--gc:#fff;--ge:#f2f2f7;--gec:#fff;--gi:#f2f2f7;--bg:#fff;--fg:#1b1b1b;--mut:#6b6b6b;--card:#f2f2f4;--acc:#4a46b0;--btn:#5b57c4;--mine:#5b57c4;--bd:#d9d9de;--bub:#f2f2f4;--lst:#fff;--warn:#fff3cd;--ok:#1a8f3c}
 :root:not([data-theme=dark]) .row{--nl:36%;--al:88%}
-:root[data-theme=dark]{--bg:#111214;--fg:#eee;--mut:#9a9aa2;--card:#1d1e22;--acc:#9a97f2;--btn:#5b57c4;--bd:#33343a;--bub:#2c2c2e;--lst:#000;--mine:#5b57c4;--warn:#4a3c10;--ok:#4cc46f}
+:root[data-theme=dark]{--gb:#000;--gc:#1c1c1e;--ge:#1c1c1e;--gec:#2c2c2e;--gi:#2c2c2e;--bg:#111214;--fg:#eee;--mut:#9a9aa2;--card:#1d1e22;--acc:#9a97f2;--btn:#5b57c4;--bd:#33343a;--bub:#2c2c2e;--lst:#000;--mine:#5b57c4;--warn:#4a3c10;--ok:#4cc46f}
 *{box-sizing:border-box}
 html{height:100%;overflow:hidden;background:var(--lst)}
 body{position:fixed;top:0;left:0;right:0;height:100%;margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
@@ -24,20 +24,71 @@ body{position:fixed;top:0;left:0;right:0;height:100%;margin:0;display:flex;flex-
 @media(min-width:780px){html{background:var(--card)}body{left:50%;right:auto;width:760px;margin-left:-380px;border-left:1px solid var(--bd);border-right:1px solid var(--bd)}}
 header{padding:6px 12px;border-bottom:1px solid var(--bd);background:var(--lst);flex:none}
 .top{display:flex;gap:8px;align-items:center}
-#chRg{flex:none;max-width:42%;padding:0 14px}
+#chRg{flex:none;max-width:42%;padding:0 14px;margin-left:auto}   /* the free space before it is for a button for direct messages */
+#bk{flex:none;width:40px;height:40px;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(120,120,128,.28);border:1px solid rgba(255,255,255,.1);color:var(--fg)}
+body.ddopen #chRg{display:none}
+#bk .bkx,body.ddopen #bk .bk1{display:none}
+body.ddopen #bk .bkx{display:block}
+body.ddopen #cog{margin-left:auto}
+/* while a list is open the arrow becomes a cross that closes it and returns to the chat */
+#chCh{flex:0 1 auto;max-width:56%;padding:0 18px;display:block;line-height:38px;cursor:default;-webkit-user-select:none;user-select:none}
 .chip{flex:1;min-width:0;height:40px;text-align:left;background:rgba(120,120,128,.28);color:var(--fg);border:1px solid rgba(255,255,255,.1);border-radius:20px;padding:0 16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#ddb{display:none;position:absolute;top:0;left:0;right:0;bottom:0;z-index:14;background:rgba(0,0,0,.88)}
-#dd{display:none;position:absolute;left:8px;right:8px;z-index:15;max-height:62%;overflow-y:auto;background:var(--card);border:1.5px solid rgba(255,255,255,.35);border-radius:14px;box-shadow:0 12px 36px rgba(0,0,0,.6)}
-.ddh{padding:10px 12px 5px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--mut);background:var(--bg)}
-.ddr{display:flex;align-items:center;border-top:1px solid var(--bd)}
-.ddr.cur{background:var(--mine)}
+#ddb{display:none;position:absolute;top:0;left:0;right:0;bottom:0;z-index:14;background:rgba(0,0,0,.94)}
+#dd{display:none;position:absolute;left:8px;right:8px;z-index:15;max-height:78%;overflow-y:auto;background:var(--gb);border:0;border-radius:18px;padding:0 0 8px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 12px 36px rgba(0,0,0,.6)}
+.ddh{padding:18px 16px 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--mut)}
+.ddg{margin:0 12px;background:var(--gc);border-radius:12px;overflow:hidden}
+.ddr{display:flex;align-items:center;position:relative}
+.ddr+.ddr::before{content:'';position:absolute;top:0;left:14px;right:0;height:1px;background:var(--bd)}
 .ddp{flex:1;min-width:0;text-align:left;background:none;color:var(--fg);border:0;border-radius:0;padding:10px 12px}
 .ddp small{display:block}
 .dds{background:none;border:0;font-size:20px;line-height:1;padding:0 14px;height:44px;min-width:50px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg)}
 .dds svg{display:block}
-.ddn{display:flex;gap:6px;padding:10px 12px;border-top:1px solid var(--bd);background:var(--bg)}
-.ddn input{flex:1;min-width:0}
-.ddf{padding:8px 12px 12px;font-size:11px;line-height:1.35;color:var(--mut);opacity:.8}
+.ddn{display:flex;gap:8px;margin:20px 12px 0;padding:8px;background:var(--gc);border-radius:12px}
+.ddn input{flex:1;min-width:0;background:none;border:0;border-radius:0;padding:10px 8px}
+.ddf{padding:8px 16px 12px;font-size:12px;line-height:1.4;color:var(--mut)}
+@keyframes ddin{from{opacity:0;transform:translateX(-26px)}}
+@keyframes ddout{to{opacity:0;transform:translateX(-16px)}}
+@keyframes ddbin{from{opacity:0}}
+@keyframes ddbout{to{opacity:0}}
+#dd{animation:ddin .24s cubic-bezier(.2,.9,.25,1)}
+#ddb{animation:ddbin .2s ease-out}
+#dd.out{animation:ddout .16s ease-in forwards;pointer-events:none}
+#ddb.out{animation:ddbout .16s ease-in forwards;pointer-events:none}
+@keyframes ddxo{from{grid-template-rows:0fr;opacity:0}to{grid-template-rows:1fr}}
+.ddx{display:grid;grid-template-rows:1fr;position:relative}
+.ddx.ani{animation:ddxo .26s ease-out}
+.ddxi{min-height:0;overflow:hidden;padding:8px 12px 0}
+.ddxi>*:last-child{margin-bottom:12px}
+.ddxi .grp{background:var(--gi)}
+.ddxi .gl{margin:14px 4px 6px}
+.ddx::before,.ddx+.ddr::before{content:'';position:absolute;top:0;left:14px;right:0;height:1px;background:var(--bd)}
+@media(prefers-reduced-motion:reduce){#dd,.ddx.ani{animation:none}}
+.ddp:active{background:rgba(128,128,128,.22)}
+.dds:active{opacity:.45}
+.dds.chev svg{transition:transform .2s}
+.dds.chev.open svg{transform:rotate(180deg)}
+.dds.chev.open{color:var(--fg)!important}
+.hib{background:none;border:0;border-radius:0;padding:0 2px;margin:-4px 0;height:26px;width:26px;display:inline-flex;align-items:center;justify-content:center;color:var(--mut);text-transform:none}
+.hib svg{width:18px;height:18px}
+.ddh.glh,.gl.glh{display:flex;align-items:center;justify-content:space-between}
+.hlp{margin:0 4px 10px!important}
+.ddh+.ddf{padding-top:0}
+#dd .shr:has(.shd):active{background:rgba(128,128,128,.22)}
+#dd .shkr{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 16px}
+#dd .kin{flex:1;min-width:0;background:none;border:0;border-radius:0;padding:10px 0;color:var(--fg);font:16px/1.5 ui-monospace,Menlo,monospace;resize:none;overflow:hidden;white-space:pre;-webkit-appearance:none;outline:0}
+#dd .kin.kemp{font-family:inherit;white-space:pre-wrap;min-height:24px}
+#dd .kin::placeholder{color:var(--mut);font-family:inherit}
+#dd .kic{display:flex;flex:0 0 auto}
+#dd .kb{background:none;border:0;border-radius:0;padding:0;width:42px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--acc)}
+#dd .kb:active{opacity:.45}
+#dd .kb.arm{color:#ff9f0a}
+#dd .shf.err{color:#ff453a}
+#dd .shr{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:0 16px;font-size:15px;color:var(--fg);border-bottom:1px solid var(--bd)}
+#dd .shr:last-child{border-bottom:0}
+#dd .shr input[type=text]{flex:1;min-width:0;background:none;border:0;border-radius:0;padding:12px 0;color:var(--fg);font-size:16px}
+#dd .shm{color:var(--mut)}
+#dd .shd{color:#ff453a;cursor:pointer}
+#dd .shf{font-size:12px;line-height:1.4;color:var(--mut);margin:7px 8px 0}
 input,select,button,textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px}
 textarea{width:100%;font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 /* 16px keeps iOS from zooming in when a field is tapped; no coloured focus outline, same calm look as the message field */
@@ -47,20 +98,26 @@ button{background:var(--btn);color:#fff;border:0;cursor:pointer}
 button.sec{background:var(--card);color:var(--fg);border:1px solid var(--bd)}
 #cog{flex:none;width:40px;height:40px;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(120,120,128,.28);border:1px solid rgba(255,255,255,.1)}
 #cog svg{display:block}
+#ovt{flex:1;text-align:center}
+#ovi[hidden]{display:none}
+#ovi.on{color:var(--acc)}
+#cfg .cfh{font-size:12px;line-height:1.4;color:var(--mut);margin:7px 8px 0}
 #st{font-size:11.5px;color:var(--mut);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #vu{height:3px;margin-top:5px;border-radius:2px;background:var(--bd);overflow:hidden}
 #vu i{display:block;height:100%;width:1%;border-radius:2px;background:#34c759;transition:width .8s ease-out,background-color .8s}
-#idlnk{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:14px 16px;font-size:14px;border-radius:14px;background:var(--card);color:var(--fg);border:0}
-#idlnk svg{flex:none;color:var(--acc)}
-#idlnk .ch{margin-left:auto;color:var(--mut)}
 #banner{display:none;background:var(--warn);padding:8px 12px;font-size:14px;flex:none}
 #list{flex:1;min-height:0;background:var(--lst);border-top:13px solid transparent;overflow-y:auto;padding:10px 12px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .row{display:flex;align-items:flex-end;margin:0 0 10px;--nl:70%;--al:30%}
 .row.mine{justify-content:flex-end}
+.row{position:relative}
+.row.swr .msg{transition:transform .22s cubic-bezier(.2,.9,.25,1)}
+.swh{position:absolute;right:6px;top:50%;width:30px;height:30px;margin-top:-15px;border-radius:50%;background:rgba(120,120,128,.36);color:var(--fg);font:600 16px/30px -apple-system,system-ui,sans-serif;text-align:center;opacity:0;transform:scale(.5);pointer-events:none}
+.swh.on{background:var(--acc);color:#fff}
 .row.sys{justify-content:center}
 .row.gn{margin-bottom:2px}
-.row.in{animation:pop .22s ease-out}
-@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+.row.in{animation:pop .34s cubic-bezier(.2,.9,.25,1);transform-origin:0 100%}
+.row.in.mine{transform-origin:100% 100%}
+@keyframes pop{from{opacity:0;transform:translateY(16px) scale(.94)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.row.in{animation:none}}
 .row.dchip{justify-content:center;margin:10px 0 12px}
 .dchip span{flex:none;background:rgba(120,120,128,.28);border-radius:14px;padding:4px 12px;font-size:12px;color:var(--mut)}
@@ -98,18 +155,19 @@ form#snd textarea.f,form#snd textarea.f:focus,form#snd textarea.o,form#snd texta
 form#snd #go:disabled{opacity:.35}
 form#snd textarea:focus{outline:0;border-color:var(--bd);caret-color:var(--acc)}   /* same calm look with and without the keyboard */
 form#snd #go{flex:none;width:44px;height:44px;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center}
-#ac{position:absolute;left:12px;right:12px;bottom:100%;max-height:40vh;overflow-y:auto;background:var(--bg);border:1px solid var(--bd);border-radius:10px;box-shadow:0 -2px 10px rgba(0,0,0,.25);z-index:5}
+#ac{position:absolute;left:12px;right:12px;bottom:calc(100% + 6px);max-height:40vh;overflow-y:auto;overscroll-behavior:contain;background:var(--gec);border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.35),0 0 0 .5px rgba(128,128,128,.3);z-index:5}
 #ac[hidden]{display:none}
-#ac button{display:block;width:100%;text-align:left;background:none;color:var(--fg);border:0;border-bottom:1px solid var(--bd);border-radius:0;padding:10px 12px}
-#ac button:last-child{border-bottom:0}
+#ac button{display:block;width:100%;text-align:left;background:linear-gradient(rgba(120,120,128,.4),rgba(120,120,128,.4)) 16px 100%/calc(100% - 16px) 1px no-repeat;color:var(--fg);border:0;border-radius:0;padding:13px 16px;font:17px -apple-system,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+#ac button:active{background-color:rgba(120,120,128,.24)}
+#ac button:last-child{background-image:none}
 /* full-screen sheet for settings and message details */
 #con,#ov{--ln:rgba(255,255,255,.16)}
 #con{display:none;position:absolute;top:0;left:0;right:0;bottom:0;z-index:30;background:var(--lst);color:var(--fg);flex-direction:column;font:12px/1.45 ui-monospace,Menlo,monospace}
 :root:not([data-theme=dark]) #con,:root:not([data-theme=dark]) #ov{--ln:var(--bd)}
-#conh{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:var(--card);border-bottom:1px solid var(--ln);font:600 14px -apple-system,system-ui,sans-serif;flex:none}
+#conh{display:flex;gap:8px;justify-content:space-between;align-items:center;padding:6px 10px;background:var(--card);border-bottom:1px solid var(--ln);font:600 14px -apple-system,system-ui,sans-serif;flex:none}
 #conh button{background:none;border:0;color:var(--fg);font-size:14px;padding:6px 8px}
 .ctab,.cact{display:flex;gap:2px;padding:3px;border-radius:20px;background:rgba(120,120,128,.28);border:1px solid rgba(255,255,255,.1)}
-.crt{display:flex;align-items:center;gap:8px}
+.crt{display:flex;align-items:center;gap:8px;margin-left:auto}
 .ctab button{padding:6px 13px !important;border-radius:16px !important}
 .cact button{padding:6px 11px !important;border-radius:16px !important}
 .ctab button.on{background:var(--mine) !important;color:#fff !important}
@@ -142,8 +200,8 @@ form#snd #go{flex:none;width:44px;height:44px;padding:0;border-radius:50%;displa
 .rxr>span:last-child{flex:1;min-width:0;color:var(--fg);overflow-wrap:anywhere}
 .rh{display:inline-block;margin-right:5px}
 #ov{display:none;position:absolute;top:0;left:0;right:0;bottom:0;z-index:20;background:var(--lst);flex-direction:column}
-#ovh{display:flex;justify-content:space-between;align-items:center;padding:6px 12px;border-bottom:1px solid var(--ln);background:var(--lst);font-weight:600;flex:none}
-#conh #conx,#ovx{flex:none;width:36px;height:36px;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(120,120,128,.28);border:1px solid rgba(255,255,255,.1);color:var(--fg);font-size:0}
+#ovh{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--ln);background:var(--lst);font-weight:600;flex:none}
+#conh #conx,#ovx,#ovi{flex:none;width:40px;height:40px;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(120,120,128,.28);border:1px solid rgba(255,255,255,.1);color:var(--fg);font-size:0}
 #ovc{flex:1;min-height:0;overflow-y:auto;padding:12px}
 .quote{background:var(--card);border-radius:10px;padding:8px 10px;margin-bottom:10px;overflow-wrap:anywhere}
 .kv{margin:4px 0}
@@ -183,24 +241,77 @@ form#snd #go{flex:none;width:44px;height:44px;padding:0;border-radius:50%;displa
 .swrow{padding-top:10px !important;padding-bottom:10px !important}
 .swrow .t{flex:1;min-width:0;font-size:15px;color:var(--fg)}
 .pbtn{display:block;width:100%;margin-top:22px;padding:14px;border-radius:24px;font-size:16px}
-#cfg label.sw{position:relative;display:inline-block;width:51px;height:31px;flex:none;margin:0}
-#cfg label.sw input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;z-index:1;cursor:pointer}
+label.sw{position:relative;display:inline-block;width:51px;height:31px;flex:none;margin:0}
+label.sw input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;z-index:1;cursor:pointer}
 .sl{position:absolute;inset:0;border-radius:31px;background:#8e8e93;transition:background .2s}
 .sl::before{content:"";position:absolute;left:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.3);transition:transform .2s}
-#cfg label.sw input:checked+.sl{background:#34c759}
-#cfg label.sw input:checked+.sl::before{transform:translateX(20px)}
+label.sw input:checked+.sl{background:#34c759}
+label.sw input:checked+.sl::before{transform:translateX(20px)}
 #cfg input,#cfg select{width:100%}
 .row{display:flex;gap:8px}.row>*{flex:1}
 small{color:var(--mut)}
-</style></head><body>
+
+/* where you stopped reading: a NIEUW line above the first unread message and a pill that jumps to it */
+#nw{display:none;position:absolute;left:50%;transform:translateX(-50%);z-index:6;max-width:86%;padding:9px 16px;border-radius:20px;background:var(--gl-bg);border:1px solid var(--gl-bd);box-shadow:var(--gl-sh),0 6px 18px rgba(0,0,0,.35);-webkit-backdrop-filter:blur(18px) saturate(1.6);backdrop-filter:blur(18px) saturate(1.6);color:var(--fg);font-weight:600;font-size:14px;white-space:nowrap}
+#nw.show{display:block;animation:nwin .2s ease-out}
+@keyframes nwin{from{opacity:0;transform:translate(-50%,-8px)}}
+.row.newl{display:flex;align-items:center;gap:10px;margin:6px 4px 14px;color:var(--acc);font-size:12px;font-weight:700;letter-spacing:.1em}
+.row.newl::before,.row.newl::after{content:'';flex:1;height:1px;background:var(--acc);opacity:.45}
+.row.newl span{flex:none;background:var(--gl-bg);border:1px solid var(--gl-bd);box-shadow:var(--gl-sh);border-radius:14px;padding:4px 12px;font-size:12px;font-weight:600;letter-spacing:.04em;color:var(--acc)}
+/* liquid glass, like the iOS bars: a soft lit surface, a bright upper edge, a faint lower edge, a little depth */
+:root{--gl-bg:linear-gradient(180deg,rgba(255,255,255,.95),rgba(255,255,255,.6) 60%,rgba(255,255,255,.8)),rgba(235,235,240,.7);--gl-bd:rgba(0,0,0,.07);--gl-sh:inset 0 1px 0 #fff,inset 0 -1px 0 rgba(0,0,0,.05),0 4px 14px rgba(0,0,0,.1)}
+:root[data-theme=dark]{--gl-bg:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.03) 55%,rgba(255,255,255,.07)),rgba(40,40,44,.7);--gl-bd:rgba(255,255,255,.13);--gl-sh:inset 0 1px 0 rgba(255,255,255,.34),inset 0 -1px 0 rgba(255,255,255,.07),inset 0 0 14px rgba(255,255,255,.04),0 4px 14px rgba(0,0,0,.4)}
+.chip,#bk,#cog,#conh #conx,#ovx,#ovi,.ctab,.cact,#dn,.dchip span,form#snd #atb{background:var(--gl-bg);border:1px solid var(--gl-bd);box-shadow:var(--gl-sh)}
+#dn{-webkit-backdrop-filter:blur(18px) saturate(1.6);backdrop-filter:blur(18px) saturate(1.6)}   /* a blur only where messages scroll underneath; the bars and pills have a plain surface behind them */
+.dchip span{box-shadow:var(--gl-sh)}
+
+/* the lists as an iOS sheet: a light surface to the bottom of the screen, large rounded top corners, grouped rounded
+   cards inside, tall rows with a hairline that starts after the left margin */
+#dd{left:0;right:0;bottom:0;max-height:none;border-radius:28px 28px 0 0;background:var(--gb);padding:6px 0 calc(28px + env(safe-area-inset-bottom,0px));box-shadow:0 -1px 0 rgba(0,0,0,.06),0 -12px 40px rgba(0,0,0,.18)}
+:root[data-theme=dark] #dd{background:var(--gc);box-shadow:0 -1px 0 rgba(255,255,255,.1),0 -12px 40px rgba(0,0,0,.6)}
+.ddg,.ddn{border-radius:22px;margin-left:16px;margin-right:16px}
+:root[data-theme=dark] .ddg,:root[data-theme=dark] .ddn{background:var(--gec)}
+.ddn{margin-top:30px;padding:6px 6px 6px 10px}
+.ddh{padding:20px 32px 8px}
+.ddf{padding:8px 32px 12px}
+.ddp{padding:16px 18px;font-size:17px}
+.dds{height:56px}
+.ddr+.ddr::before,.ddx::before,.ddx+.ddr::before{left:18px}
+.ddxi{padding:8px 16px 0}
+
+/* settings as an iOS sheet, like the channel list: a light surface, grouped rounded cards, tall rows; the node (name + ID) on top */
+#ov.cfgs{background:var(--gb)}
+:root[data-theme=dark] #ov.cfgs{background:var(--gc)}
+#ov.cfgs #ovh{background:transparent;border-bottom:0;padding:10px 16px 6px}
+#ov.cfgs #ovc{padding:8px 16px calc(28px + env(safe-area-inset-bottom,0px))}
+#cfg .grp{border-radius:22px;background:var(--gc)}
+:root[data-theme=dark] #cfg .grp{background:var(--gec)}
+#cfg .fl{min-height:56px;padding:0 18px;font-size:17px;border-bottom:0;position:relative}
+#cfg .fl+.fl::before{content:'';position:absolute;top:0;left:18px;right:0;height:1px;background:var(--ln)}
+#cfg .gl{margin:30px 20px 8px}
+#cfg .cfh{margin:8px 20px 0}
+.prof{display:flex;align-items:center;gap:16px;padding:16px 18px;background:var(--gc);border-radius:22px;margin-top:4px}
+:root[data-theme=dark] .prof{background:var(--gec)}
+.pbd{flex:1;min-width:0}
+#cfg .prof input{display:block;width:100%;padding:2px 0;border:0;background:none;border-radius:0;font-size:24px;font-weight:600;color:var(--fg)}
+#pid{display:flex;align-items:center;gap:6px;width:100%;padding:4px 0 0;border:0;background:none;border-radius:0;text-align:left;font-size:14px;color:var(--mut)}
+#pid span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pid .ch{margin-left:auto;flex:none}
+/* calm start: the page fades in once the first messages are in, instead of filling up piece by piece */
+:root{background:var(--bg)}
+body{transition:opacity .35s ease-out}
+body.boot{opacity:0}
+</style></head><body class="boot">
 <header>
 <div class="top">
-<button type="button" class="chip" id="chCh">kanaal ▾</button>
+<button type="button" id="bk" aria-label="Kanalenlijst"><svg class="bk1" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><svg class="bkx" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+<span class="chip" id="chCh">kanaal</span>
 <button type="button" class="chip" id="chRg">regio ▾</button>
 <button type="button" class="sec" id="cog" aria-label="Instellingen"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 4.64 L10.05 1.99 L13.95 1.99 L14.25 4.64 L15.61 5.20 L17.70 3.54 L20.46 6.30 L18.80 8.39 L19.36 9.75 L22.01 10.05 L22.01 13.95 L19.36 14.25 L18.80 15.61 L20.46 17.70 L17.70 20.46 L15.61 18.80 L14.25 19.36 L13.95 22.01 L10.05 22.01 L9.75 19.36 L8.39 18.80 L6.30 20.46 L3.54 17.70 L5.20 15.61 L4.64 14.25 L1.99 13.95 L1.99 10.05 L4.64 9.75 L5.20 8.39 L3.54 6.30 L6.30 3.54 L8.39 5.20 Z"/><circle cx="12" cy="12" r="3.1"/></svg></button>
 </div>
 <div id="st">laden...</div><div id="vu"><i id="vui"></i></div>
 </header>
+<button type="button" id="nw"></button>
 <div id="ddb"></div><div id="dd"></div>
 <div id="banner">Nog geen wifi ingesteld. Tik op ⚙ rechtsboven, kies je netwerk en voer het wachtwoord in.</div>
 <div id="list"></div>
@@ -211,12 +322,11 @@ small{color:var(--mut)}
 <textarea id="txt" rows="1" placeholder="Bericht naar het kanaal..." enterkeyhint="send" autocapitalize="sentences" required></textarea>
 <button type="submit" id="go" aria-label="Stuur"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
 </form>
-<div id="con" class="k-cli"><div id="conh"><span class="ctab"><button type="button" id="tcli" class="on">CLI</button><button type="button" id="tlog">Log</button><button type="button" id="trx">RX</button></span><span class="crt"><span class="cact"><button type="button" id="conu">Update</button><button type="button" id="conp">Pauze</button><button type="button" id="conc">Wis</button></span><button type="button" id="conx" aria-label="Sluiten"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div><pre id="log"></pre><div id="rxl"></div><div id="out"></div><form id="conin"><input id="cmd" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="opdracht, bv. help"><button type="submit" id="cgo" aria-label="Stuur"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form></div>
-<div id="ov"><div id="ovh"><span id="ovt"></span><button type="button" id="ovx" aria-label="Sluiten"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div id="ovc"></div></div>
+<div id="con" class="k-cli"><div id="conh"><button type="button" id="conx" aria-label="Sluiten"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span class="ctab"><button type="button" id="tcli" class="on">CLI</button><button type="button" id="tlog">Log</button><button type="button" id="trx">RX</button></span><span class="crt"><span class="cact"><button type="button" id="conu">Update</button><button type="button" id="conp">Pauze</button><button type="button" id="conc">Wis</button></span></span></div><pre id="log"></pre><div id="rxl"></div><div id="out"></div><form id="conin"><input id="cmd" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="opdracht, bv. help"><button type="submit" id="cgo" aria-label="Stuur"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form></div>
+<div id="ov"><div id="ovh"><button type="button" id="ovx" aria-label="Sluiten"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span id="ovt"></span><button type="button" id="ovi" aria-label="Uitleg" hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".6" fill="currentColor"/></svg></button></div><div id="ovc"></div></div>
 <div id="cfgbox" hidden>
 <form id="cfg">
-<div class="gl">Node</div>
-<div class="grp"><label class="fl"><span>Naam</span><input name="name" id="f_name" maxlength="20"></label></div>
+<div class="prof"><div class="pbd"><input name="name" id="f_name" maxlength="20" placeholder="Naam" aria-label="Naam" autocomplete="off"><button type="button" id="pid"><span id="pidt">Node-ID</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none;margin-left:auto"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg><span class="ch" style="margin-left:0">›</span></button></div></div>
 <div class="gl">Radio</div>
 <div class="grp">
 <label class="fl"><span>Frequentie (MHz)</span><input name="freq" id="f_freq" inputmode="decimal"></label>
@@ -224,16 +334,20 @@ small{color:var(--mut)}
 <label class="fl"><span>SF</span><input name="sf" id="f_sf" inputmode="numeric"></label>
 <label class="fl"><span>CR</span><input name="cr" id="f_cr" inputmode="numeric"></label>
 </div>
+<p class="cfh">Pas dit alleen aan als je netwerk een andere radio-instelling gebruikt. Alle nodes in een netwerk moeten dezelfde frequentie, bandbreedte, SF en CR hebben.</p>
 <div class="gl">Berichten</div>
-<div class="grp"><div class="fl swrow"><span class="t" title="Stuurt je bericht opnieuw (na 5 sec, max 3×) als geen repeater het herhaalt">Auto herhalen</span><label class="sw"><input type="checkbox" id="f_ar"><span class="sl"></span></label></div></div>
+<div class="grp"><div class="fl swrow"><span class="t">Auto herhalen</span><label class="sw"><input type="checkbox" id="f_ar"><span class="sl"></span></label></div></div>
+<p class="cfh">Stuurt je bericht opnieuw (na 5 seconden, maximaal 3 keer) als geen repeater het herhaalt.</p>
 <div class="gl">Weergave</div>
 <div class="grp"><div class="fl swrow"><span class="t">Donkere modus</span><label class="sw"><input type="checkbox" id="f_dark"><span class="sl"></span></label></div></div>
+<p class="cfh">Het uiterlijk verandert pas na Opslaan en herstarten.</p>
 <div class="gl">Wifi</div>
 <div class="grp">
 <label class="fl"><span>Netwerk</span><select id="f_net"></select></label>
 <label class="fl"><span>Of typ de naam</span><input name="ssid" id="f_ssid" autocapitalize="off"></label>
 <label class="fl"><span>Wachtwoord</span><input name="pass" id="f_pass" type="password" autocomplete="new-password" placeholder="leeg = ongewijzigd"></label>
 </div>
+<p class="cfh">Kies je netwerk in de lijst, of typ de naam als het niet verschijnt. Laat het wachtwoord leeg om het huidige te houden.</p>
 <button type="submit" class="pbtn">Opslaan en herstarten</button>
 <div id="infobox"><p><small id="info"></small></p>
 <p><small id="sys" style="line-height:1.6"></small></p></div>
@@ -296,19 +410,20 @@ function histGet(ch){
  if(!hist[ch]){try{hist[ch]=JSON.parse(localStorage.getItem('dwst.h.'+ch)||'[]')}catch(e){hist[ch]=[]}if(!Array.isArray(hist[ch]))hist[ch]=[]}
  return hist[ch];
 }
-let histT=0;
+let histT=0;const histD=new Set();   // channels with something new to save
 function remember(m){
  if(!shownCh||m.k==2)return;
  const a=histGet(shownCh);
  if(a.some(o=>o.t===m.t&&o.x===m.x))return;
- a.push({t:m.t,k:m.k,h:m.h,x:m.x});
+ a.push({t:m.t,k:m.k,h:m.h,x:m.x});histD.add(shownCh);
  while(a.length>120)a.shift();
  clearTimeout(histT);
- histT=setTimeout(()=>{try{for(const c in hist)localStorage.setItem('dwst.h.'+c,JSON.stringify(hist[c]))}catch(e){}},1500);
+ histT=setTimeout(()=>{try{for(const c of histD)if(hist[c])localStorage.setItem('dwst.h.'+c,JSON.stringify(hist[c]))}catch(e){}histD.clear()},1500);   // only what changed, not every channel each time
 }
 function renderArch(){
  if(!shownCh)return;
  histGet(shownCh).forEach(o=>{archRows[o.t+'|'+o.x]=add({i:0,t:o.t,k:o.k,h:o.h,x:o.x,a:1})});
+ bottom();   // the saved messages start at the bottom, so nothing jumps when the real ones arrive
 }
 function hmT(t){return t<1600000000?'':new Date(t*1000).toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'})}
 function dayLabel(t){
@@ -328,6 +443,8 @@ function add(m){
  let who='',txtp=m.x;
  if(i>0&&i<40){who=m.x.slice(0,i);txtp=m.x.slice(i+2);if(m.k==0)noteName(who)}
  row.style.setProperty('--h',hue(who||'?'));
+ if(m.k==0&&who)row.dataset.who=who;
+ if(m.t>=1600000000){row.dataset.t=m.t;row.dataset.k=m.k}   // for the NIEUW line   // swipe left on it = reply with @name
  if(m.t>=1600000000){   // a label whenever the day changes, like Signal
   const dk=new Date(m.t*1000).toDateString();
   if(dk!==prevDay){
@@ -360,16 +477,79 @@ function add(m){
  if(!m.a)remember(m);
  return row;
 }
-function bottom(){L.scrollTop=L.scrollHeight}
+function bottom(){sb++;anim=false;L.scrollTop=L.scrollHeight}
+/* a new message: the list glides up (about a quarter of a second) instead of jumping; a touch stops it.
+   Runs on the phone only: no extra traffic, and nothing for the node to do. */
+var sb=0,anim=false;
+function glide(){
+ const from=L.scrollTop,gap=L.scrollHeight-L.clientHeight-from;
+ if(gap<2)return;
+ if(gap>700||matchMedia('(prefers-reduced-motion:reduce)').matches){bottom();return}
+ const id=++sb,t0=performance.now();anim=true;
+ (function f(now){
+  if(id!==sb)return;
+  const p=Math.min(1,(now-t0)/300),e=1-Math.pow(1-p,3);
+  L.scrollTop=from+(L.scrollHeight-L.clientHeight-from)*e;
+  if(p<1)requestAnimationFrame(f);else{anim=false;stick=true}
+ })(t0);
+}
+L.addEventListener('touchstart',()=>{sb++;anim=false},{passive:true});
+L.addEventListener('wheel',()=>{sb++;anim=false},{passive:true});
 /* keep the page light when it stays open for days: at most 250 rows in the DOM */
 function prune(){
  let n=L.children.length-250;
  if(n>0){while(n-->0)L.removeChild(L.firstChild);
   for(const k in els)if(+k<last-240)delete els[k]}
 }
+/* where you stopped reading, per channel, by message time (kept in this browser). Opening a channel with newer
+   messages puts a NIEUW line above the first of them; a pill at the top jumps there while that line is out of sight. */
+let rm={},rmT=0,newRow=null,newN=0,needNew=true,rtq=false,newSeen=false;
+try{rm=JSON.parse(localStorage.getItem('dwst_rm')||'{}')||{}}catch(e){rm={}}
+function rmSave(){clearTimeout(rmT);rmT=setTimeout(()=>{try{localStorage.setItem('dwst_rm',JSON.stringify(rm))}catch(e){}},1200)}
+function readTick(){   // the newest message that is fully in view counts as read
+ if(!shownCh||needNew||document.hidden||ddType)return;
+ const lb=L.getBoundingClientRect().bottom;
+ for(let r=L.lastElementChild;r;r=r.previousElementSibling){
+  if(!r.dataset.t)continue;
+  if(r.getBoundingClientRect().bottom<=lb+2){const t=+r.dataset.t;if(t>(rm[shownCh]||0)){rm[shownCh]=t;rmSave()}return}
+ }
+}
+function nwUpdate(){
+ const b=$('nw');
+ if(!newRow||!newRow.isConnected){b.classList.remove('show');return}
+ const nr=newRow.getBoundingClientRect(),lr=L.getBoundingClientRect();
+ if(nr.bottom>=lr.top+4&&nr.top<=lr.bottom)newSeen=true;   // the line has been in view: the pill has done its job and stays away
+ if(!newSeen&&nr.bottom<lr.top+4){
+  b.textContent='↑ '+(newN===1?'1 nieuw bericht':newN+' nieuwe berichten');
+  b.style.top=(document.querySelector('header').offsetHeight+14)+'px';b.classList.add('show');
+ }else b.classList.remove('show');
+}
+function clearNew(){if(newRow){newRow.remove();newRow=null}newN=0;newSeen=false;nwUpdate()}
+function markNew(){
+ clearNew();
+ const mk=rm[shownCh];if(!mk)return;   // a channel never opened here: nothing to compare with
+ let fr=null;
+ for(const r of L.children)if(r.dataset.k==='0'&&+r.dataset.t>mk){if(!fr)fr=r;newN++}
+ if(!fr){newN=0;return}
+ newRow=document.createElement('div');newRow.className='row newl';
+ newRow.appendChild(document.createElement('span')).textContent='NIEUW';
+ if(fr.classList.contains('gp')){   // same sender as the row above: after the line it needs its own name and time again
+  const pr=fr.previousElementSibling;
+  if(pr)pr.classList.remove('gn');
+  fr.classList.remove('gp');
+  const d=fr.firstElementChild;
+  if(d&&fr.dataset.who&&!d.querySelector('.head')){
+   const hd=document.createElement('div');hd.className='head';
+   const w=document.createElement('span');w.className='who';w.textContent=fr.dataset.who;hd.appendChild(w);
+   d.insertBefore(hd,d.firstChild);
+  }
+ }
+ L.insertBefore(newRow,fr);
+}
 /* the list shows ONE channel; the node keeps the messages of the favourite channels too */
 let shownCh=null;
 function resetView(){
+ clearNew();needNew=true;
  L.innerHTML='';last=0;first=true;stick=true;prevWho=null;prevRow=null;prevDay='';
  for(const k in els)delete els[k];
  for(const k in archRows)delete archRows[k];
@@ -390,12 +570,15 @@ async function poll(){
  const want=shownCh;
  try{
   const j=await (await fetch('/api/messages?after='+last+'&ch='+encodeURIComponent(want||''))).json();
-  if(want!==shownCh){polling=false;return}   // switched channel while waiting: drop this answer
+  if(want!==shownCh){polling=false;poll();return}   // switched channel while waiting: drop this answer and ask for the new channel at once
   j.msgs.forEach(m=>{const k=m.t+'|'+m.x,r=archRows[k];if(r){r.remove();delete archRows[k]}add(m)});last=j.last;
   (j.upd||[]).forEach(u=>{const e=els[u.i];if(e)stat(e,u.s,u.n,u.r,u.f)});
   prune();
-  if(stick||first)bottom();
+  if(needNew&&!j.more){needNew=false;markNew()}   // all messages are in: where did you stop reading?
+  if(first){bottom();nwUpdate()}
+  else if(stick){if(j.msgs.length>6)bottom();else if(j.msgs.length)glide()}
   first=false;
+  document.body.classList.remove('boot');
   if(j.more)setTimeout(poll,40);   // the node sends at most 50 at a time
  }catch(e){}
  polling=false;
@@ -445,9 +628,12 @@ async function state(){
   stline(s);
   if(s.lk)$('sys').innerHTML+='<br>🔒 Vergrendeld: berichten versturen en wisselen tussen bekende kanalen';
   lkOn=!!s.lk;
-  cur.ch=s.channel;cur.rg=s.scope;chips();
-  showChannel(s.channel);
-  if(favsLoaded){addWatch('ch',s.channel);if(s.scope)addWatch('rg',s.scope)}
+  privCh=new Set(s.pk||[]);
+  const hold=swHold&&Date.now()<swHold.until&&s.channel!==swHold.n;   // we already show the new channel; the node is still switching
+  if(swHold&&s.channel===swHold.n)swHold=null;
+  cur.rg=s.scope;if(!hold)cur.ch=s.channel;chips();
+  if(!hold)showChannel(s.channel);
+  if(favsLoaded&&!hold){addWatch('ch',s.channel);if(s.scope)addWatch('rg',s.scope)}
   if(s.up<lastUp){sendWatch();for(const k in els)delete els[k];for(const k in archRows)delete archRows[k];gen++;last=0;poll()}   // node restarted: it forgot the names to listen for, and its message numbers start over
   lastUp=s.up;
   if(ddType||Date.now()-seenT>30000)refreshSeen();
@@ -458,8 +644,7 @@ async function state(){
    const sel=$('f_net');sel.innerHTML='<option value="">- kies -</option>';
    [...new Set(s.nets)].forEach(n=>{const o=document.createElement('option');o.value=o.textContent=n;sel.appendChild(o)});
   }
-  $('info').innerHTML='<button type="button" id="idlnk" title="Sleutel bewaren of terugzetten"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg><span>Node-ID '+esc(s.id)+' · sleutel back-up</span><span class="ch">›</span></button>';
-  $('idlnk').onclick=e=>{e.preventDefault();openIdentity()};
+  $('pidt').textContent='Node-ID '+s.id;
   LIM=Math.max(20,150-new TextEncoder().encode(s.name).length);chk();
   $('banner').style.display=(s.ap&&!s.ssid)?'block':'none';
  }catch(e){}
@@ -467,12 +652,15 @@ async function state(){
 
 /* full-screen sheet with a close cross; the phone's back gesture closes it too */
 let ovOpen=false,ovHome=null,ovNode=null;
+$('pid').onclick=()=>openIdentity();
 function openOv(title,node,mode,home){
  closeDD();
+ $('ov').classList.toggle('cfgs',mode==='cfg');
  if(ovHome&&ovNode&&ovNode!==node)ovHome.appendChild(ovNode);   // another sheet was open (settings): put it back first
  $('ovt').textContent=title;
  const c=$('ovc');c.innerHTML='';c.appendChild(node);
  ovMode=mode||'';ovHome=home||null;ovNode=home?node:null;
+ const hs=c.querySelectorAll('.cfh');hs.forEach(h=>h.style.display='none');$('ovi').hidden=!hs.length;$('ovi').classList.remove('on');
  $('ov').style.display='flex';
  if(!ovOpen){history.pushState({ov:1},'');ovOpen=true}
 }
@@ -481,6 +669,7 @@ function hideOv(){
  if(ovHome&&ovNode)ovHome.appendChild(ovNode);
  ovHome=ovNode=null;ovMode='';ovOpen=false;
 }
+$('ovi').onclick=()=>{const hs=$('ovc').querySelectorAll('.cfh'),show=hs.length&&hs[0].style.display==='none';hs.forEach(h=>h.style.display=show?'':'none');$('ovi').classList.toggle('on',!!show)};
 $('ovx').onclick=()=>{if(ovOpen)history.back();else hideOv()};
 addEventListener('popstate',hideOv);
 $('cog').onclick=()=>openOv('Instellingen',$('cfg'),'cfg',$('cfgbox'));
@@ -559,7 +748,10 @@ function conOpen(){
  $('con').style.display='flex';conOn=true;logPause=false;$('conp').textContent='Pauze';
  logPoll();
 }
-function conClose(){conOn=false;clearTimeout(logTm);$('con').style.display='none';$('cmd').blur()}
+function conClose(){
+ conOn=false;clearTimeout(logTm);$('con').style.display='none';$('cmd').blur();
+ if($('ov').style.display==='flex'){if(ovOpen)history.back();else hideOv()}   // the settings under it close too: back in the chat
+}
 $('conx').onclick=conClose;
 $('conu').onclick=()=>{location.href='/update'};   // firmware update lives here, out of the way
 $('conc').onclick=()=>{if(conTab==='rx')$('rxl').innerHTML='';else if(conTab==='cli')$('out').innerHTML='';else $('log').textContent=''};
@@ -674,6 +866,7 @@ async function showMsg(id){
   const j=await r.json();box.innerHTML='';
   const q=document.createElement('div');q.className='quote';q.textContent=j.x;box.appendChild(q);
   kv(box,'Tijd',fmtFull(j.t));
+  kv(box,'Regio',(j.g===''?'geen (zonder scope)':j.g==='?'?'onbekende regio':j.g)+(j.c?' ('+j.c.toString(16).padStart(4,'0')+')':''));
   const self=(me||'MC7580')+' (deze node)';
   if(j.k==0){
    kv(box,'Hops',j.h==0?'direct ontvangen, geen repeater ertussen':String(j.h));
@@ -706,7 +899,7 @@ $('cfg').onsubmit=e=>{e.preventDefault();save(new FormData($('cfg')))};
 /* channel / region menu: favourites, what has been heard on the radio, and names you chose to listen for.
    The node can only recognise names it is told to try (CAND plus your own); it shows what it really hears. */
 const CAND={ch:['public'],rg:[]};
-let favs={ch:[],rg:[],wl:{ch:[],rg:[]},hd:{ch:[],rg:[]}},cur={ch:'',rg:''},seen={ch:[],rg:[],oc:0,ur:0,sr:0},ddType='',favT=0;
+let favs={ch:[],rg:[],wl:{ch:[],rg:[]},hd:{ch:[],rg:[]},off:[]},cur={ch:'',rg:''},seen={ch:[],rg:[],oc:0,ur:0,sr:0},ddType='',favT=0;
 function normN(t,x){
  x=String(x).trim().toLowerCase().replace(/\s+/g,'-').replace(/^#+/,'').replace(/[^a-z0-9._-]/g,'');
  if(!x)return '';
@@ -719,14 +912,18 @@ async function loadFavs(){
  try{v=await (await fetch('/api/favs')).json()}catch(e){}
  if(!v||typeof v!=='object'||!Object.keys(v).length){try{v=JSON.parse(localStorage.getItem('dwst_favs')||'null')}catch(e){}}
  v=v||{};const wl=v.wl||{},hd=v.hd||{};
- favs={ch:cleanList(v.ch,20),rg:cleanList(v.rg,20),wl:{ch:cleanList(wl.ch,12),rg:cleanList(wl.rg,12)},hd:{ch:cleanList(hd.ch,12),rg:cleanList(hd.rg,12)}};
+ favs={ch:cleanList(v.ch,20),rg:cleanList(v.rg,20),wl:{ch:cleanList(wl.ch,12),rg:cleanList(wl.rg,12)},hd:{ch:cleanList(hd.ch,12),rg:cleanList(hd.rg,12)},off:cleanList(v.off,4)};
  favsLoaded=true;
 }
+/* a channel can be switched off (only "public", which is very busy): not stored, not counted, greyed out in the list.
+   The channel you are in is never off. */
+function isOff(n){return n==='public'&&favs.off.includes('public')&&cur.ch!=='public'}
 function sendWatch(){
  const u=(...a)=>[...new Set([].concat(...a))].join(',');
  const ch=u(favs.ch,favs.wl.ch,favs.hd.ch,CAND.ch),rg=u(favs.rg,favs.wl.rg,favs.hd.rg,CAND.rg);
  fetch('/api/watch',{method:'POST',body:new URLSearchParams({ch,rg})}).catch(()=>{});
- fetch('/api/store',{method:'POST',body:new URLSearchParams({ch:favs.ch.join(',')})}).catch(()=>{});   // favourites are kept in the background
+ const st=[...favs.ch.map(n=>'*'+n),...favs.wl.ch.filter(n=>!favs.ch.includes(n))].filter(x=>!isOff(x.replace(/^\*/,''))).slice(0,8);   // favourites first (*), then the other channels you set up; the node keeps their messages in the background
+ fetch('/api/store',{method:'POST',body:new URLSearchParams({ch:st.join(',')})}).catch(()=>{});
 }
 function saveFavs(watch){
  if(lkOn)return;   // locked: the node refuses new names anyway
@@ -737,7 +934,7 @@ function saveFavs(watch){
  if(watch!==false)sendWatch();
 }
 /* every 15 s: fetch what the node hears and remember newly heard names (so the list survives a restart) */
-let seenT=0;
+let seenT=0,ddRank={};
 async function refreshSeen(){
  seenT=Date.now();
  try{
@@ -749,12 +946,25 @@ async function refreshSeen(){
    });
   });
   if(ch)saveFavs(false);
-  if(ddType&&!$('dd').contains(document.activeElement))buildDD();   // do not wipe a name being typed
+  markSeen();
+  if(ddType&&!infoOpen&&!$('dd').contains(document.activeElement))buildDD();   // do not wipe a name being typed
  }catch(e){}
 }
+/* "n messages heard" counts what is new since you last looked: per channel the node's counter at that moment.
+   The channel you are in counts as read. The node's counter starts at 0 after a restart, so a lower number resets the mark. */
+let rd={};try{rd=JSON.parse(localStorage.getItem('dwst_rd')||'{}')}catch(e){}
+function cntOf(n){const x=(seen.ch||[]).find(y=>y.n===n);return x?x.c:0}
+function markSeen(){
+ let ch=false;
+ (seen.ch||[]).forEach(x=>{if(rd[x.n]===undefined||x.c<rd[x.n]){rd[x.n]=x.c;ch=true}});   // first sight: nothing is new yet
+ if(cur.ch&&rd[cur.ch]!==cntOf(cur.ch)){rd[cur.ch]=cntOf(cur.ch);ch=true}
+ if(ch)try{localStorage.setItem('dwst_rd',JSON.stringify(rd))}catch(e){}
+}
+function fresh(n){return rd[n]===undefined||isOff(n)?0:Math.max(0,cntOf(n)-rd[n])}
 function chips(){
- $('chCh').textContent=(favs.ch.includes(cur.ch)?'⭐ ':'')+(cur.ch||'kanaal')+' ▾';
+ $('chCh').textContent=ddType=='rg'?'Regio':ddType?'Kanalen':(favs.ch.includes(cur.ch)?'★ ':'')+(cur.ch||'kanaal');   // the channel you are in; "Kanalen" while the list is open
  $('chRg').textContent=(cur.rg||'geen scope')+' ▾';
+ txt.placeholder='Naar '+(cur.ch||'het kanaal')+'...';   // where your message goes
 }
 function ago(a){return a<0?'':a<60?'zojuist':a<3600?Math.floor(a/60)+' min geleden':Math.floor(a/3600)+' u geleden'}
 function toggleFav(t,n){
@@ -763,7 +973,19 @@ function toggleFav(t,n){
  if(f.length>20)f.length=20;
  saveFavs();chips();
 }
+let swHold=null;
 async function doSwitch(t,n,typed){
+ if(t=='ch'){   // at once: close the list and show the channel from what this phone already has; the node follows in the background
+  markSeen();   // the channel you leave counts as read up to the last known count
+  const prev=cur.ch;
+  cur.ch=n;swHold={n,until:Date.now()+6000};chips();closeDD();showChannel(n);
+  let r=null,msg='';
+  try{r=await fetch('/api/switch',{method:'POST',body:new URLSearchParams({channel:n})});if(!r.ok)msg=await r.text()}catch(e){msg='Geen verbinding met de node'}
+  if(msg){swHold=null;if(cur.ch===n){cur.ch=prev;chips();showChannel(prev)}alert(msg);return}
+  addWatch(t,n);
+  fast=Date.now()+8000;setTimeout(poll,300);setTimeout(state,900);refreshSeen();
+  return;
+ }
  const r=await fetch('/api/switch',{method:'POST',body:new URLSearchParams(t=='ch'?{channel:n}:{scope:n,scopeset:1})});
  if(!r.ok){alert(await r.text());return}
  addWatch(t,n);   // every channel/region you switch to is remembered and listened for from now on
@@ -780,51 +1002,211 @@ function forget(t,n){
  saveFavs();
 }
 function addWatch(t,n){
+ if(n==='public'&&favs.off.includes('public')){favs.off=favs.off.filter(x=>x!=='public');saveFavs()}   // going to it switches it on again
  if(!n||favs.wl[t].includes(n)||favs.ch.includes(n)||favs.rg.includes(n))return;
  favs.wl[t].unshift(n);if(favs.wl[t].length>12)favs.wl[t].length=12;
  saveFavs();
+}
+
+/* channel / region info sheet (iOS style): private key and delete. The lock in the list marks private channels. */
+const INFO_IC='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".6" fill="currentColor"/></svg>';
+const LOCK_IC='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-left:6px"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+const CHEV_IC='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+function hbtn(target){   // small (i) that shows or hides a help text
+ const b=document.createElement('button');b.type='button';b.className='hib';b.innerHTML=INFO_IC;b.setAttribute('aria-label','Uitleg');
+ b.onclick=()=>{const show=target.style.display==='none';target.style.display=show?'':'none';b.style.color=show?'var(--acc)':''};
+ return b;
+}
+const IC=d=>'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'+d+'</svg>';
+const COPY_IC=IC('<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/>');
+const TRASH_IC=IC('<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12.2A1.8 1.8 0 0 0 8.8 21h6.4a1.8 1.8 0 0 0 1.8-1.8L18 7M9 7V4.6c0-.3.3-.6.6-.6h4.8c.3 0 .6.3.6.6V7"/>');
+const PASTE_IC=IC('<rect x="5.5" y="5" width="13" height="16" rx="2.5"/><path d="M9 5v-.6A1.4 1.4 0 0 1 10.4 3h3.2A1.4 1.4 0 0 1 15 4.4V5M9 12h6M9 16h4"/>');
+const REF_IC=IC('<path d="M20 11a8 8 0 0 0-14.6-3M4.5 4.5V8H8"/><path d="M4 13a8 8 0 0 0 14.6 3M19.5 19.5V16H16"/>');
+const CHECK_IC='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;margin-left:8px"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+const CHECK_HAND='<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-5px;margin-left:8px;color:var(--acc)"><path d="M4.2 13.2c1.7 1.3 3.2 3 4.4 5 2-4.8 6-10.2 11.6-14.4"/></svg>';
+let privCh=new Set(),infoOpen=null,ddxAnim=false;
+function mk(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
+function copyTxt(s){   // navigator.clipboard only works on https; this node is plain http
+ try{if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(s);return}}catch(e){}
+ const a=document.createElement('textarea');a.value=s;a.style.cssText='position:fixed;opacity:0';document.body.appendChild(a);a.select();a.setSelectionRange(0,99);
+ try{document.execCommand('copy')}catch(e){}
+ a.remove();
+}
+function closeInfo(){infoOpen=null}
+function openInfo(t,n){   // the settings of a channel or region unfold inside the list, under their own row
+ infoOpen=infoOpen&&infoOpen.t===t&&infoOpen.n===n?null:{t,n};ddxAnim=true;buildDD();
+}
+async function keyCall(n,k){
+ const r=await fetch('/api/key',{method:'POST',body:new URLSearchParams({ch:n,k:k})});
+ const t=await r.text();
+ if(!r.ok)throw new Error(t);
+ return t;
+}
+function keyChanged(n){   // the node empties the messages of that channel; so does this page
+ delete hist[n];try{localStorage.removeItem('dwst.h.'+n)}catch(e){}
+ if(n===cur.ch){location.reload();return true}
+ sendWatch();buildDD();return false;
+}
+async function mountInfo(t,n,body){
+ let armKey=0,armDel=0,note='';
+ let drawNo=0;
+ async function draw(){
+  const my=++drawNo,priv=t==='ch'&&privCh.has(n);
+  let key='';   // fetch first, build after: two overlapping draws must not both fill the sheet
+  if(priv){try{const r=await fetch('/api/keyget',{method:'POST',body:new URLSearchParams({ch:n})});if(r.ok)key=await r.text()}catch(e){}}
+  if(my!==drawNo)return;
+  body.textContent='';
+  const row=(g,l,v,cls)=>{const r=mk('div','shr');r.appendChild(mk('span',cls,l));if(v!=null)r.appendChild(typeof v==='string'?mk('span','shm',v):v);g.appendChild(r);return r};
+  const grp=()=>{const g=mk('div','grp');body.appendChild(g);return g};
+  if(t==='ch'&&n==='public'){   // fixed key: nothing to set, only on or off
+   const g1=grp(),here=cur.ch==='public';
+   const lb=mk('label','sw'),cb=document.createElement('input');cb.type='checkbox';cb.checked=!favs.off.includes('public')||here;cb.disabled=here;lb.appendChild(cb);lb.appendChild(mk('span','sl'));
+   row(g1,'Ingeschakeld',lb);
+   cb.onchange=()=>{
+    favs.off=favs.off.filter(x=>x!=='public');
+    if(!cb.checked)favs.off.push('public');
+    saveFavs();buildDD();
+   };
+   body.appendChild(mk('p','shf',here?'Je zit nu in dit kanaal. Kies eerst een ander kanaal om het uit te schakelen.':'Uitgeschakeld: berichten van public worden niet meer bewaard of geteld. Het kanaal blijft in de lijst staan om het weer aan te zetten.'));
+  }else if(t==='ch'){
+   const g1=grp();
+   const lb=mk('label','sw'),cb=document.createElement('input');cb.type='checkbox';cb.checked=priv;lb.appendChild(cb);lb.appendChild(mk('span','sl'));
+   row(g1,'Privékanaal',lb);
+   cb.onchange=async()=>{
+    cb.disabled=true;
+    try{await keyCall(n,cb.checked?'new':'');if(cb.checked)privCh.add(n);else privCh.delete(n);if(keyChanged(n))return;note=''}catch(e){note=e.message}
+    draw();
+   };
+   if(!priv&&note)body.appendChild(mk('p','shf',note));
+   if(priv){   // key, copy and wipe only show while the switch is on
+   const glk=mk('div','gl glh');glk.appendChild(mk('span',null,'Sleutel'));
+   const help=mk('p','shf hlp',priv?'Wie deze sleutel heeft, kan meelezen en schrijven in dit kanaal. Tik op de sleutel om een andere in te voeren. Met de prullenbak wis je hem; daarna kun je een sleutel plakken of een nieuwe maken.':'Plak een sleutel van iemand anders, of maak met de cirkelpijlen zelf een sleutel.');
+   help.style.display='none';glk.appendChild(hbtn(help));body.appendChild(glk);body.appendChild(help);
+   const g2=grp();
+   const fmt=k=>k.length===32?k.slice(0,8)+' '+k.slice(8,16)+'\n'+k.slice(16,24)+' '+k.slice(24):k;
+   const kr=mk('div','shkr');g2.appendChild(kr);
+   const ta=document.createElement('textarea');ta.className='kin'+(priv?'':' kemp');ta.rows=priv?2:1;ta.wrap=priv?'off':'soft';
+   ta.setAttribute('autocapitalize','off');ta.setAttribute('autocorrect','off');ta.autocomplete='off';ta.spellcheck=false;
+   ta.placeholder='Sleutel plakken…';
+   ta.value=priv?fmt(key):'';
+   kr.appendChild(ta);
+   const foot=mk('p','shf',note);foot.style.display=note?'':'none';
+   body.appendChild(foot);
+   const commit=async()=>{
+    const v=ta.value.replace(/\s/g,'').toLowerCase();
+    if(v===''||v===key){ta.value=priv?fmt(key):'';return}
+    if(!/^[0-9a-f]{32}$/.test(v)){foot.textContent='Een sleutel heeft 32 tekens: cijfers 0-9 en letters a-f.';foot.style.display='';foot.classList.add('err');return}
+    try{await keyCall(n,v);privCh.add(n);if(keyChanged(n))return;note='Sleutel opgeslagen.'}catch(e){note=e.message}
+    draw();
+   };
+   ta.onchange=commit;
+   ta.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();ta.blur()}};
+   const ic=mk('div','kic');kr.appendChild(ic);
+   const kbtn=(svg,label,fn)=>{const b=mk('button','kb');b.type='button';b.innerHTML=svg;b.setAttribute('aria-label',label);b.onclick=fn;ic.appendChild(b);return b};
+   const say=(m,err)=>{foot.classList.toggle('err',!!err);foot.textContent=m;foot.style.display=m?'':'none'};
+   if(priv){
+    // a key is filled in: copy it, or wipe it (tap twice; afterwards the field is empty and paste / new key show up)
+    const cpy=kbtn(COPY_IC,'Kopieer sleutel',()=>{copyTxt(key);cpy.innerHTML=CHECK_IC;cpy.firstChild.style.margin='0';setTimeout(()=>{cpy.innerHTML=COPY_IC},1500)});
+    const del=kbtn(TRASH_IC,'Sleutel wissen',async()=>{
+     if(Date.now()-armKey>4000){armKey=Date.now();del.classList.add('arm');say('Tik nogmaals om de sleutel te wissen. Zonder sleutel kun je dit kanaal niet meer lezen, tenzij je de sleutel opnieuw invoert.');setTimeout(()=>del.classList.remove('arm'),4000);return}
+     try{await keyCall(n,'');privCh.delete(n);if(keyChanged(n))return;note=''}catch(e){note=e.message}
+     draw();
+    });
+   }else{
+    // empty field: paste a key from someone else, or let the node make a new one
+    kbtn(PASTE_IC,'Sleutel plakken',async()=>{
+     let v='';
+     try{if(navigator.clipboard&&window.isSecureContext)v=await navigator.clipboard.readText()}catch(e){}
+     if(v){ta.value=v;commit();return}
+     ta.focus();say('Houd je vinger in het veld en kies Plak.')   // plain http: iOS gives no direct clipboard access
+    });
+    kbtn(REF_IC,'Nieuwe sleutel maken',async()=>{
+     try{await keyCall(n,'new');privCh.add(n);if(keyChanged(n))return;note='Nieuwe sleutel gemaakt.'}catch(e){note=e.message}
+     draw();
+    });
+   }
+   }
+  }
+  if(!(t==='ch'&&n==='public')){
+   body.appendChild(mk('div','gl',''));
+   if(n===cur[t]){body.appendChild(mk('p','shf','Je zit nu in dit '+(t==='ch'?'kanaal':'regio')+'. Kies eerst een ander '+(t==='ch'?'kanaal':'regio')+' om dit te verwijderen.'))}
+   else{
+    const g3=grp();
+    const d=row(g3,t==='ch'?'Kanaal verwijderen':'Regio verwijderen',null,'shd');
+    d.onclick=async()=>{
+     if(Date.now()-armDel>4000){armDel=Date.now();d.firstChild.textContent='Tik nogmaals om te wissen';return}
+     forget(t,n);
+     if(t==='ch'){delete hist[n];try{localStorage.removeItem('dwst.h.'+n)}catch(e){}if(privCh.has(n)){privCh.delete(n);try{await keyCall(n,'')}catch(e){}}}
+     closeInfo();buildDD();
+    };
+   }
+  }
+ }
+ await draw();
+}
+const STAR_ON='<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z"/></svg>';
+const STAR_OFF=STAR_ON.replace('fill="currentColor"','fill="none"');
+function addInfo(gg,r,t,n){
+ const x=document.createElement('div');x.className='ddx'+(ddxAnim?' ani':'');
+ const inner=document.createElement('div');inner.className='ddxi';x.appendChild(inner);gg.appendChild(x);
+ const reveal=ddxAnim;ddxAnim=false;
+ mountInfo(t,n,inner).then(()=>{
+  if(!reveal)return;
+  setTimeout(()=>{   // keep the row and its settings in view
+   const dd=$('dd'),need=x.offsetTop+x.offsetHeight-(dd.scrollTop+dd.clientHeight)+12;
+   if(need>0)dd.scrollTo({top:Math.min(dd.scrollTop+need,r.offsetTop-8),behavior:'smooth'});
+  },280);
+ });
 }
 function buildDD(){
  const t=ddType,dd=$('dd'),keep=dd.scrollTop;
  dd.innerHTML='';
  const cnt={},age={};
  (seen[t]||[]).forEach(x=>{cnt[x.n]=x.c;age[x.n]=x.a});
- const fav=t=='rg'?[]:favs[t];   // regions have no favourites: every region you used or heard is simply listed
- const heard=Object.keys(cnt).filter(n=>cnt[n]>0&&!fav.includes(n)).sort((a,b)=>cnt[b]-cnt[a]);
+ const rk=n=>ddRank[n]===undefined?1e9:ddRank[n];   // newest message first; channels never heard keep their place at the end
+ const fav=t=='rg'?[]:[...favs[t]].sort((a,b)=>rk(a)-rk(b));   // regions have no favourites: every region you used or heard is simply listed
+ const heard=Object.keys(cnt).filter(n=>cnt[n]>0&&!fav.includes(n)).sort((a,b)=>rk(a)-rk(b)||cnt[b]-cnt[a]);
  const before=favs.hd[t].filter(n=>!fav.includes(n)&&!heard.includes(n));
  const wl=[...new Set(t=='rg'?[...favs.rg,...favs.wl.rg]:favs.wl[t])].filter(n=>!fav.includes(n)&&!heard.includes(n)&&!before.includes(n));
+ const offP=t=='ch'&&isOff('public');
+ if(offP)[fav,heard,before,wl].forEach(a=>{const i=a.indexOf('public');if(i>=0)a.splice(i,1)});   // switched off: greyed out at the end of the list
  const shown=new Set([...fav,...heard,...before,...wl]);
  const row=n=>{
+  const off=t=='ch'&&isOff(n);
   const r=document.createElement('div');r.className='ddr'+(n===cur[t]?' cur':'');
   const b=document.createElement('button');b.type='button';b.className='ddp';
-  b.appendChild(document.createTextNode((n===cur[t]?'✓ ':'')+(n||'geen scope')));
-  if(n&&cnt[n]>0){const m=document.createElement('small');m.textContent=cnt[n]+' pakketten gehoord · '+ago(age[n]);b.appendChild(m)}
+  b.appendChild(document.createTextNode(n||'geen scope'));
+  if(n===cur[t]){const ck=document.createElement('span');ck.innerHTML=CHECK_HAND;b.appendChild(ck)}
+  if(t==='ch'&&privCh.has(n)){const lk=document.createElement('span');lk.innerHTML=LOCK_IC;lk.style.color='var(--mut)';b.appendChild(lk)}
+  const nw=t=='ch'?fresh(n):cnt[n];
+  if(n&&nw>0){const m=document.createElement('small');m.textContent=nw+(t=='ch'?(nw==1?' bericht':' berichten'):(nw==1?' pakket':' pakketten'))+' gehoord · '+ago(age[n]);b.appendChild(m)}
   const okSw=!lkOn||(t=='ch'?(n==='public'||n===cur.ch||favs.ch.includes(n)):(n===''||n===cur.rg||favs.rg.includes(n)||favs.wl.rg.includes(n)||favs.hd.rg.includes(n)));
-  b.onclick=()=>doSwitch(t,n);if(!okSw){b.disabled=true;b.style.opacity='.4'}r.appendChild(b);
-  if(n&&t!='rg'&&!lkOn){const s=document.createElement('button');s.type='button';s.className='dds';s.textContent=favs[t].includes(n)?'⭐':'☆';s.onclick=()=>{toggleFav(t,n);buildDD()};r.appendChild(s)}
-  if(n&&n!==cur[t]&&!(t==='ch'&&n==='public')&&!lkOn){   // trash: forget this name everywhere (tap twice); the current one cannot be removed
-   const x=document.createElement('button');x.type='button';x.className='dds';const IC='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';x.innerHTML=IC;x.title='Verwijderen';
-   let armed=0;
-   x.onclick=()=>{
-    if(Date.now()-armed>4000){armed=Date.now();x.textContent='Wissen?';x.style.cssText='color:#ff453a;font-size:14px;font-weight:600;white-space:nowrap';return}
-    forget(t,n);if(t==='ch'){delete hist[n];try{localStorage.removeItem('dwst.h.'+n)}catch(e){}}buildDD();
-   };
-   r.appendChild(x);
+  b.onclick=()=>doSwitch(t,n);if(off){b.disabled=true;b.style.opacity='.4'}else if(!okSw){b.disabled=true;b.style.opacity='.4'}r.appendChild(b);
+  if(n&&t!='rg'&&!lkOn&&!off){const s=document.createElement('button');s.type='button';s.className='dds';const on=favs[t].includes(n);s.innerHTML=on?STAR_ON:STAR_OFF;s.setAttribute('aria-label',on?'Geen favoriet meer':'Favoriet');s.style.color=on?'var(--fg)':'var(--mut)';s.onclick=()=>{toggleFav(t,n);buildDD()};r.appendChild(s)}
+  if(n&&!lkOn){   // info sheet: private key, delete (public: on / off)
+   const x=document.createElement('button');x.type='button';x.className='dds';x.setAttribute('aria-label','Instellingen');x.innerHTML=CHEV_IC;x.classList.add('chev');if(infoOpen&&infoOpen.t===t&&infoOpen.n===n)x.classList.add('open');x.style.color='var(--mut)';x.onclick=()=>openInfo(t,n);r.appendChild(x);
   }
   else if(n){const ph=document.createElement('button');ph.type='button';ph.className='dds';ph.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24"></svg>';ph.style.visibility='hidden';ph.disabled=true;r.appendChild(ph)}
   return r;
  };
+ let firstH=null;
  const sec=(title,list)=>{
   if(!list.length)return;
-  const h=document.createElement('div');h.className='ddh';h.textContent=title;dd.appendChild(h);
-  list.forEach(n=>dd.appendChild(row(n)));
+  const h=document.createElement('div');h.className='ddh';h.textContent=title;h.dataset.t=title;dd.appendChild(h);
+  if(!firstH)firstH=h;
+  const gg=document.createElement('div');gg.className='ddg';dd.appendChild(gg);
+  list.forEach(n=>{const r=row(n);gg.appendChild(r);if(infoOpen&&infoOpen.t===t&&infoOpen.n===n)addInfo(gg,r,t,n)});
  };
- if(t=='rg')dd.appendChild(row(''));
- if(cur[t]&&!shown.has(cur[t]))sec('Huidig',[cur[t]]);
- sec('⭐ Favorieten',fav);
- sec('Gehoord op de radio',heard);
- sec('Eerder gehoord',before);
- sec('Eerder gebruikt',wl);
+ if(t=='rg'){const g0=document.createElement('div');g0.className='ddg';g0.style.marginTop='10px';g0.appendChild(row(''));dd.appendChild(g0)}
+ if(t=='ch'){   // one card: favourites first, then the other channels, the newest on top
+  sec('Kanalen',[...(cur[t]&&!shown.has(cur[t])&&!offP?[cur[t]]:[]),...fav,...heard,...before,...wl,...(offP?['public']:[])]);
+ }else{
+  if(cur[t]&&!shown.has(cur[t]))sec('Huidig',[cur[t]]);
+  sec('Favorieten',fav);
+  sec('Gehoord op de radio',heard);
+  sec('Eerder gehoord',before);
+  sec('Eerder gebruikt',wl);
+ }
  if(!fav.length&&!heard.length&&!before.length&&!wl.length){
   const e=document.createElement('div');e.className='ddf';e.textContent='Nog niets gehoord. Zodra er pakketten van een '+(t=='ch'?'kanaal':'regio')+' binnenkomen, verschijnt die hier vanzelf.';dd.appendChild(e);
  }
@@ -835,23 +1217,43 @@ function buildDD(){
  f.onsubmit=e=>{e.preventDefault();const n=normN(t,i.value);if(n)doSwitch(t,n,true)};
  if(!lkOn)dd.appendChild(f);
  const note=document.createElement('div');note.className='ddf';
- note.textContent=t=='ch'?'⭐ Favoriete kanalen worden ook op de achtergrond bewaard (samen maximaal 200 berichten, max. 8 kanalen). De node kan een kanaal alleen herkennen aan de naam: public en kanalen die je zelf hebt gekozen of ingevoerd. De inhoud van andere kanalen blijft versleuteld. Overig onbekend verkeer: '+seen.oc+'.'
-  :'De node kan een regio alleen herkennen aan de naam: dat zijn regio\'s die je zelf hebt gekozen of ingevoerd. Zonder scope: '+seen.ur+' · andere scope: '+seen.sr+'.';
+ note.textContent=t=='ch'?'Je kanalen blijven ook op de achtergrond bewaard (max. 8, samen 200 berichten). Is het vol, dan gaan eerst de oudste berichten van gewone kanalen weg, dan van favorieten. Onbekend verkeer: '+seen.oc+'.'
+  :'Zonder scope: '+seen.ur+' · andere scope: '+seen.sr+'.';
  if(lkOn)note.textContent='🔒 Vergrendeld: je kunt wisselen tussen de bekende '+(t=='ch'?'favoriete kanalen':'regio\'s')+'. Nieuwe toevoegen kan pas na unlock.';
- dd.appendChild(note);
+ if(firstH&&!lkOn){   // the explanation sits behind a small (i) in the first heading
+  firstH.className+=' glh';firstH.textContent='';firstH.appendChild(document.createElement('span')).textContent=firstH.dataset.t||'';
+  note.style.display='none';firstH.after(note);firstH.appendChild(hbtn(note));
+ }else dd.appendChild(note);
  dd.scrollTop=keep;
 }
+/* the list opens at once from what the page already knows (no waiting for the node), slides in, and is refreshed
+   in the background; the order only changes if you have not touched the list yet, so rows never move under your finger */
+let ddOut=0,ddTouched=false;
 async function openDD(t){
  if(ddType===t){closeDD();return}
- ddType=t;
+ clearTimeout(ddOut);
+ ddType=t;document.body.classList.add('ddopen');chips();
+ const rank=()=>{ddRank={};(seen[t]||[]).forEach(x=>{if(x.a>=0)ddRank[x.n]=x.a})};
+ rank();buildDD();ddTouched=false;
+ const hh=document.querySelector('header').offsetHeight;
+ $('dd').style.top=(hh+10)+'px';$('ddb').style.top=hh+'px';
+ if($('dd').style.display!=='block'||$('dd').classList.contains('out')){   // not open yet, or still sliding out
+  $('dd').classList.remove('out');$('ddb').classList.remove('out');
+  $('dd').style.display='block';$('ddb').style.display='block';
+ }
  await refreshSeen();
- buildDD();
- $('dd').style.top=(document.querySelector('header').offsetHeight+10)+'px';
- $('ddb').style.top=document.querySelector('header').offsetHeight+'px';
- $('dd').style.display='block';$('ddb').style.display='block';
+ if(ddType===t&&!ddTouched){rank();buildDD()}
 }
-function closeDD(){$('dd').style.display='none';$('ddb').style.display='none';ddType=''}
-$('chCh').onclick=()=>openDD('ch');
+['touchstart','pointerdown','focusin'].forEach(ev=>$('dd').addEventListener(ev,()=>{ddTouched=true},{passive:true}));
+function closeDD(){
+ const was=$('dd').style.display==='block';
+ ddType='';infoOpen=null;document.body.classList.remove('ddopen');chips();   // an unfolded channel is folded again for the next time
+ clearTimeout(ddOut);
+ if(!was){$('dd').style.display='none';$('ddb').style.display='none';return}
+ $('dd').classList.add('out');$('ddb').classList.add('out');
+ ddOut=setTimeout(()=>{$('dd').style.display='none';$('ddb').style.display='none';$('dd').classList.remove('out');$('ddb').classList.remove('out')},170);
+}
+$('bk').onclick=()=>{if(ddType)closeDD();else openDD('ch')};   // in the chat: the list; in a list: back to the chat
 $('chRg').onclick=()=>openDD('rg');
 $('ddb').onclick=closeDD;
 
@@ -887,9 +1289,57 @@ txt.addEventListener('input',()=>{if(/[\r\n]/.test(txt.value))txt.value=txt.valu
 txt.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('go').click()}});
 txt.addEventListener('click',acUpdate);
 $('atb').onpointerdown=e=>{
- e.preventDefault();const p=txt.selectionStart||0;
+ e.preventDefault();const p=txt.selectionStart||0,m=/@([^\s@\[\]]*)$/.exec(txt.value.slice(0,p));
+ if(m){txt.value=txt.value.slice(0,m.index)+txt.value.slice(p);grow();txt.setSelectionRange(m.index,m.index);txt.focus();ac.hidden=true;return}   // second tap: close the list and remove the @
  txt.value=txt.value.slice(0,p)+'@'+txt.value.slice(p);grow();txt.setSelectionRange(p+1,p+1);txt.focus();acUpdate();
 };
+
+/* swipes (touch only, nothing is sent to the node):
+   - a message from someone else to the left: their @[name] goes into the message field
+   - anywhere in the chat to the right: the channel list; in the list to the right: back to the chat
+   The first 24 px of the screen are left to iOS (its own back swipe). */
+(function(){
+ let x0=0,y0=0,mode='',row=null,hint=null,dx=0,ok=false;
+ const TH=64,MAX=96;
+ const done=()=>{if(row){row.classList.add('swr');const d=row.querySelector('.msg');if(d){d.style.transform='';setTimeout(()=>{d.style.willChange=''},260)}if(hint){hint.style.opacity=0;const h=hint,r=row;setTimeout(()=>{h.remove();r.classList.remove('swr')},260)}}row=null;hint=null;mode=''};
+ function reply(n){
+  const v=txt.value,tag='@['+n+'] ';
+  if(v.indexOf('@['+n+']')>=0){txt.focus();return}
+  const p=txt.selectionStart==null?v.length:txt.selectionStart,pre=v.slice(0,p),pad=pre&&!/\s$/.test(pre)?' ':'';
+  txt.value=pre+pad+tag+v.slice(p);grow();
+  const q=(pre+pad+tag).length;txt.setSelectionRange(q,q);txt.focus();
+ }
+ document.addEventListener('touchstart',e=>{
+  done();ok=false;dx=0;
+  if(e.touches.length!==1)return;
+  const t=e.touches[0],el=e.target;x0=t.clientX;y0=t.clientY;
+  if(x0<24||!el.closest||el.closest('input,textarea,#ac'))return;
+  if(!ddType&&el.closest('button,a'))return;   // in the list the rows are buttons: a swipe may start on them
+  if(ddType){ok=!!el.closest('#dd,#ddb')}
+  else{ok=!!el.closest('#list');if(ok)row=el.closest('.row[data-who]')}
+ },{passive:true});
+ document.addEventListener('touchmove',e=>{
+  if(!ok||e.touches.length!==1)return;
+  const t=e.touches[0];dx=t.clientX-x0;const dy=t.clientY-y0;
+  if(!mode){
+   if(Math.abs(dx)<10&&Math.abs(dy)<10)return;
+   mode=Math.abs(dx)>Math.abs(dy)*1.5?'h':'v';
+   if(mode==='h'&&row&&dx<0){hint=document.createElement('div');hint.className='swh';hint.textContent='@';row.appendChild(hint)}
+  }
+  if(mode!=='h'||!row||!hint)return;
+  const m=Math.min(-dx,MAX),pull=m>TH?TH+(m-TH)*.25:m;   // a little resistance past the threshold
+  row.classList.remove('swr');const d=row.querySelector('.msg');if(d){d.style.willChange='transform';d.style.transform='translateX('+(-Math.max(0,pull))+'px)'}   // its own layer only while it moves
+  hint.style.opacity=Math.min(1,m/TH);hint.style.transform='scale('+(.5+Math.min(1,m/TH)*(m>=TH?.6:.5))+')';hint.classList.toggle('on',m>=TH);
+ },{passive:true});
+ document.addEventListener('touchend',()=>{
+  if(!ok||mode!=='h'){done();return}
+  const r=row,go=hint&&-dx>=TH;
+  if(go&&r&&r.dataset.who){reply(r.dataset.who)}
+  else if(dx>=TH&&!r||dx>=TH&&r&&!hint){ddType?closeDD():openDD('ch')}
+  done();
+ },{passive:true});
+ document.addEventListener('touchcancel',()=>done(),{passive:true});
+})();
 
 /* on-screen keyboard: the page height follows the visible area (animated), the top bar stays,
    and the list keeps the newest message in view while it resizes */
@@ -915,12 +1365,18 @@ else addEventListener('resize',fit);
 addEventListener('orientationchange',()=>setTimeout(fit,300));
 txt.addEventListener('focus',()=>{fit();setTimeout(fit,100);setTimeout(fit,400)});
 txt.addEventListener('blur',()=>{ac.hidden=true;setTimeout(fit,100)});
-L.addEventListener('scroll',()=>{const d=L.scrollHeight-L.scrollTop-L.clientHeight;stick=d<80;$('dn').classList.toggle('show',d>240)});
+L.addEventListener('scroll',()=>{if(anim)return;const d=L.scrollHeight-L.scrollTop-L.clientHeight;stick=d<80;$('dn').classList.toggle('show',d>240)});
+L.addEventListener('scroll',()=>{if(rtq)return;rtq=true;requestAnimationFrame(()=>{rtq=false;readTick();nwUpdate()})},{passive:true});
+setInterval(readTick,2000);
+$('nw').onpointerdown=e=>e.preventDefault();
+$('nw').onclick=()=>{if(!newRow)return;newSeen=true;$('nw').classList.remove('show');stick=false;L.scrollTo({top:L.scrollTop+newRow.getBoundingClientRect().top-L.getBoundingClientRect().top-10,behavior:'smooth'})};
 $('dn').onpointerdown=e=>e.preventDefault();   // keep the keyboard as it is
 $('dn').onclick=()=>{stick=true;L.scrollTo({top:L.scrollHeight,behavior:'smooth'})};
 
 function tick(){(document.hidden?Promise.resolve():poll()).finally(()=>setTimeout(tick,document.hidden?10000:Date.now()<fast?1000:3000))}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();state()}});
-fit();loadFavs().then(()=>{sendWatch();return state()}).then(tick);setInterval(()=>{if(!document.hidden)state()},5000);
+async function bootList(){await refreshSeen();if(ddType||ovOpen)return;if((seen.ch||[]).some(x=>x.n!==cur.ch&&fresh(x.n)>0))openDD('ch')}
+fit();loadFavs().then(()=>{sendWatch();return state()}).then(tick).then(bootList);setInterval(()=>{if(!document.hidden)state()},5000);
+setTimeout(()=>document.body.classList.remove('boot'),2500);   // slow node: show the page anyway
 </script></body></html>
 )rawliteral";
