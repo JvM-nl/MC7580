@@ -21,7 +21,7 @@ static const char WEB_PAGE[] PROGMEM = R"rawliteral(<!doctype html>
 html{height:100%;overflow:hidden;background:var(--lst)}
 body{position:fixed;top:0;left:0;right:0;height:100%;margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
 /* laptop or tablet: one centred column, like a chat app window, instead of stretching over the whole screen */
-@media(min-width:780px){html{background:var(--card)}body{left:50%;right:auto;width:760px;margin-left:-380px;border-left:1px solid var(--bd);border-right:1px solid var(--bd)}}
+/* laptop: see the wide layout at the end of this style block */
 header{padding:6px 12px;border-bottom:1px solid var(--bd);background:var(--lst);flex:none}
 .top{display:flex;gap:8px;align-items:center}
 #chRg{flex:none;max-width:42%;padding:0 14px;margin-left:auto}   /* the free space before it is for a button for direct messages */
@@ -31,6 +31,7 @@ body.ddopen #chRg{display:none}
 body.ddopen #bk .bkx{display:block}
 body.ddopen #cog{margin-left:auto}
 /* while a list is open the arrow becomes a cross that closes it and returns to the chat */
+#brand{display:none}
 #chCh{flex:0 1 auto;max-width:56%;padding:0 18px;display:block;line-height:38px;cursor:default;-webkit-user-select:none;user-select:none}
 .chip{flex:1;min-width:0;height:40px;text-align:left;background:rgba(120,120,128,.28);color:var(--fg);border:1px solid rgba(255,255,255,.1);border-radius:20px;padding:0 16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #ddb{display:none;position:absolute;top:0;left:0;right:0;bottom:0;z-index:14;background:rgba(0,0,0,.94)}
@@ -73,22 +74,22 @@ body.ddopen #cog{margin-left:auto}
 .ddh.glh,.gl.glh{display:flex;align-items:center;justify-content:space-between}
 .hlp{margin:0 4px 10px!important}
 .ddh+.ddf{padding-top:0}
-#dd .shr:has(.shd):active{background:rgba(128,128,128,.22)}
-#dd .shkr{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 16px}
-#dd .kin{flex:1;min-width:0;background:none;border:0;border-radius:0;padding:10px 0;color:var(--fg);font:16px/1.5 ui-monospace,Menlo,monospace;resize:none;overflow:hidden;white-space:pre;-webkit-appearance:none;outline:0}
-#dd .kin.kemp{font-family:inherit;white-space:pre-wrap;min-height:24px}
-#dd .kin::placeholder{color:var(--mut);font-family:inherit}
-#dd .kic{display:flex;flex:0 0 auto}
-#dd .kb{background:none;border:0;border-radius:0;padding:0;width:42px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--acc)}
-#dd .kb:active{opacity:.45}
-#dd .kb.arm{color:#ff9f0a}
-#dd .shf.err{color:#ff453a}
-#dd .shr{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:0 16px;font-size:15px;color:var(--fg);border-bottom:1px solid var(--bd)}
-#dd .shr:last-child{border-bottom:0}
-#dd .shr input[type=text]{flex:1;min-width:0;background:none;border:0;border-radius:0;padding:12px 0;color:var(--fg);font-size:16px}
-#dd .shm{color:var(--mut)}
-#dd .shd{color:#ff453a;cursor:pointer}
-#dd .shf{font-size:12px;line-height:1.4;color:var(--mut);margin:7px 8px 0}
+:is(#dd,#rgp) .shr:has(.shd):active{background:rgba(128,128,128,.22)}
+:is(#dd,#rgp) .shkr{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 16px}
+:is(#dd,#rgp) .kin{flex:1;min-width:0;background:none;border:0;border-radius:0;padding:10px 0;color:var(--fg);font:16px/1.5 ui-monospace,Menlo,monospace;resize:none;overflow:hidden;white-space:pre;-webkit-appearance:none;outline:0}
+:is(#dd,#rgp) .kin.kemp{font-family:inherit;white-space:pre-wrap;min-height:24px}
+:is(#dd,#rgp) .kin::placeholder{color:var(--mut);font-family:inherit}
+:is(#dd,#rgp) .kic{display:flex;flex:0 0 auto}
+:is(#dd,#rgp) .kb{background:none;border:0;border-radius:0;padding:0;width:42px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--acc)}
+:is(#dd,#rgp) .kb:active{opacity:.45}
+:is(#dd,#rgp) .kb.arm{color:#ff9f0a}
+:is(#dd,#rgp) .shf.err{color:#ff453a}
+:is(#dd,#rgp) .shr{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:0 16px;font-size:15px;color:var(--fg);border-bottom:1px solid var(--bd)}
+:is(#dd,#rgp) .shr:last-child{border-bottom:0}
+:is(#dd,#rgp) .shr input[type=text]{flex:1;min-width:0;background:none;border:0;border-radius:0;padding:12px 0;color:var(--fg);font-size:16px}
+:is(#dd,#rgp) .shm{color:var(--mut)}
+:is(#dd,#rgp) .shd{color:#ff453a;cursor:pointer}
+:is(#dd,#rgp) .shf{font-size:12px;line-height:1.4;color:var(--mut);margin:7px 8px 0}
 input,select,button,textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px}
 textarea{width:100%;font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 /* 16px keeps iOS from zooming in when a field is tapped; no coloured focus outline, same calm look as the message field */
@@ -175,6 +176,7 @@ form#snd #go{flex:none;width:44px;height:44px;padding:0;border-radius:50%;displa
 #log,#rxl,#out,#conin{display:none;flex:1;min-height:0}
 #con.k-log #log,#con.k-rx #rxl,#con.k-cli #out{display:block}
 #con.k-cli #conin{display:flex;flex:none}
+#conrz{display:none}
 #log{margin:0;padding:8px 12px;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-overflow-scrolling:touch;color:var(--fg)}
 #rxl{overflow-y:auto;-webkit-overflow-scrolling:touch;font:14px/1.45 -apple-system,system-ui,sans-serif}
 #out{padding:10px 12px 4px;overflow-y:auto;-webkit-overflow-scrolling:touch}
@@ -301,9 +303,53 @@ small{color:var(--mut)}
 :root{background:var(--bg)}
 body{transition:opacity .35s ease-out}
 body.boot{opacity:0}
+/* laptop / wide window: the channel list is always on the left (a third), the chat on the right */
+#rgp{display:none}
+@media(min-width:900px){
+ :root{--lw:clamp(300px,33.3vw,440px);--cl:max(16px,calc((100vw - var(--lw) - 780px)/2))}   /* --cl: space left of the chat column's content */
+ html{background:var(--lst)}
+ body{left:0;right:0;width:auto;margin:0;border:0;display:grid;grid-template-columns:var(--lw) minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto}
+ header{grid-column:1/3;grid-row:1;padding:8px 16px}
+ #banner{grid-column:2;grid-row:2}
+ #list{grid-column:2;grid-row:3;padding:10px var(--cl)}
+ form#snd{grid-column:2;grid-row:4;padding-left:calc(var(--cl) - 4px);padding-right:calc(var(--cl) - 4px)}
+ #ac{left:calc(var(--cl) - 4px);right:calc(var(--cl) - 4px)}
+ #bk{display:none}
+  header{position:relative}
+  #brand{display:block;position:absolute;left:20px;top:8px;line-height:38px;font-size:20px;font-weight:700;letter-spacing:.3px;color:var(--fg);-webkit-user-select:none;user-select:none;pointer-events:none}
+  #brand b{font-weight:700;color:#7b78e8;margin-left:1px}
+  #conrz{display:block;position:absolute;right:0;bottom:0;width:24px;height:24px;cursor:nwse-resize;touch-action:none;z-index:3;background:linear-gradient(135deg,transparent 55%,rgba(128,128,128,.55) 55%,rgba(128,128,128,.55) 62%,transparent 62%,transparent 72%,rgba(128,128,128,.55) 72%,rgba(128,128,128,.55) 79%,transparent 79%)}
+  #ovh,#conh{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+  #ovh button,#conh button,#conh input{cursor:pointer}
+ #chCh{margin-left:calc(var(--lw) + var(--cl) - 16px);max-width:calc(100vw - var(--lw) - 300px)}   /* the channel name sits above the chat, with its region next to it; settings stay on the right */
+ #chRg{margin-left:0}
+ #cog{margin-left:auto}
+ #st,#vu{margin-left:calc(var(--lw) + var(--cl) - 16px)}   /* status line and activity bar line up with the channel name */
+ #st{font-size:13.5px;margin-top:6px}
+ #vu{height:4px;margin-top:7px}
+ #dd{display:block!important;position:static;grid-column:1;grid-row:2/5;top:auto;left:auto;right:auto;bottom:auto;max-height:none;border-radius:0;box-shadow:none;animation:none!important;transform:none;opacity:1!important;border-right:1px solid var(--bd);background:var(--gb);overflow-y:auto;padding:0 0 16px}
+ :root[data-theme=dark] #dd{background:var(--gc)}
+ #ddb{display:none!important}
+ #rgp{display:none;position:absolute;top:60px;left:16px;width:340px;max-height:min(70vh,560px);overflow-y:auto;z-index:16;background:var(--gc);border-radius:20px;padding:0 0 10px;box-shadow:0 0 0 1px rgba(128,128,128,.25),0 16px 48px rgba(0,0,0,.45)}
+ :root:not([data-theme=dark]) #rgp{background:var(--gb)}
+ :root:not([data-theme=dark]) #rgp .ddg{background:var(--gc)}
+ :root[data-theme=dark] #rgp .ddg{background:var(--gec)}
+ body.rgopen #rgp{display:block;animation:rgin .16s ease-out}
+ @keyframes rgin{from{opacity:0;transform:translateY(-6px)}}
+ .ddh{padding:18px 20px 8px}
+ .ddf{padding:8px 20px 12px}
+ .ddg{margin:0 12px}
+ .ddn{margin:22px 12px 0}
+ .ddr.cur{background:rgba(91,87,196,.2)}
+ .ddr:not(.cur) .ddp:hover{background:rgba(128,128,128,.14)}
+ #nw{left:calc(var(--lw) + (100% - var(--lw))/2)}
+ #ov{left:50%;top:50%;right:auto;bottom:auto;transform:translate(calc(-50% + var(--ox,0px)),calc(-50% + var(--oy,0px)));width:min(560px,92vw);height:min(780px,90vh);border-radius:26px;overflow:hidden;box-shadow:0 0 0 1px rgba(128,128,128,.3),0 20px 60px rgba(0,0,0,.5)}
+ #con{left:50%;top:50%;right:auto;bottom:auto;transform:translate(calc(-50% + var(--ox,0px)),calc(-50% + var(--oy,0px)));width:var(--cw,min(900px,94vw));height:var(--chh,min(760px,90vh));border-radius:20px;overflow:hidden;box-shadow:0 0 0 1px rgba(128,128,128,.3),0 20px 60px rgba(0,0,0,.5)}
+}
 </style></head><body class="boot">
 <header>
 <div class="top">
+<span id="brand" aria-hidden="true">MC<b>7580</b></span>
 <button type="button" id="bk" aria-label="Kanalenlijst"><svg class="bk1" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><svg class="bkx" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
 <span class="chip" id="chCh">kanaal</span>
 <button type="button" class="chip" id="chRg">regio ▾</button>
@@ -312,7 +358,7 @@ body.boot{opacity:0}
 <div id="st">laden...</div><div id="vu"><i id="vui"></i></div>
 </header>
 <button type="button" id="nw"></button>
-<div id="ddb"></div><div id="dd"></div>
+<div id="ddb"></div><div id="dd"></div><div id="rgp"></div>
 <div id="banner">Nog geen wifi ingesteld. Tik op ⚙ rechtsboven, kies je netwerk en voer het wachtwoord in.</div>
 <div id="list"></div>
 <form id="snd" autocomplete="off">
@@ -359,6 +405,7 @@ const txt=$('txt'),ac=$('ac'),L=$('list');
 let LIM=137;   // longest message in bytes: the node adds the sender name and ': ' to it
 function chk(){const n=new TextEncoder().encode(txt.value).length;txt.classList.toggle('w',n>=LIM-17&&n<LIM);txt.classList.toggle('f',n===LIM);txt.classList.toggle('o',n>LIM);$('go').disabled=n>LIM}
 function grow(){chk();txt.style.height='auto';txt.style.height=Math.min(txt.scrollHeight,132)+'px';if(typeof stick!=='undefined'&&stick&&typeof bottom==='function')bottom()}
+const MQ=matchMedia('(min-width:900px)'),wide=()=>MQ.matches;   // laptop: the channel list stays open on the left, the chat is on the right
 let last=0,first=true,me='',stick=true,fast=0,ovMode='';
 const els={};
 let names=[];
@@ -507,7 +554,7 @@ let rm={},rmT=0,newRow=null,newN=0,needNew=true,rtq=false,newSeen=false;
 try{rm=JSON.parse(localStorage.getItem('dwst_rm')||'{}')||{}}catch(e){rm={}}
 function rmSave(){clearTimeout(rmT);rmT=setTimeout(()=>{try{localStorage.setItem('dwst_rm',JSON.stringify(rm))}catch(e){}},1200)}
 function readTick(){   // the newest message that is fully in view counts as read
- if(!shownCh||needNew||document.hidden||ddType)return;
+ if(!shownCh||needNew||document.hidden||(ddType&&!wide()))return;
  const lb=L.getBoundingClientRect().bottom;
  for(let r=L.lastElementChild;r;r=r.previousElementSibling){
   if(!r.dataset.t)continue;
@@ -665,13 +712,41 @@ function openOv(title,node,mode,home){
  if(!ovOpen){history.pushState({ov:1},'');ovOpen=true}
 }
 function hideOv(){
- $('ov').style.display='none';
+ $('ov').style.display='none';$('ov').style.removeProperty('--ox');$('ov').style.removeProperty('--oy');
  if(ovHome&&ovNode)ovHome.appendChild(ovNode);
  ovHome=ovNode=null;ovMode='';ovOpen=false;
 }
 $('ovi').onclick=()=>{const hs=$('ovc').querySelectorAll('.cfh'),show=hs.length&&hs[0].style.display==='none';hs.forEach(h=>h.style.display=show?'':'none');$('ovi').classList.toggle('on',!!show)};
 $('ovx').onclick=()=>{if(ovOpen)history.back();else hideOv()};
 addEventListener('popstate',hideOv);
+// laptop: settings and console are windows you can drag by their top bar, so the chat underneath stays readable
+function dragWin(h,w){
+ h.addEventListener('dblclick',e=>{if(!e.target.closest('button,input,textarea,a')){w.style.removeProperty('--ox');w.style.removeProperty('--oy')}});   // double-click the bar: back to the middle
+ h.addEventListener('pointerdown',e=>{
+ if(!wide()||e.button||e.target.closest('button,input,textarea,a'))return;
+ const x0=e.clientX,y0=e.clientY,ox=parseFloat(w.style.getPropertyValue('--ox'))||0,oy=parseFloat(w.style.getPropertyValue('--oy'))||0,r=w.getBoundingClientRect();
+ const bl=r.left-ox,bt=r.top-oy,ww=r.width;   // position without the drag offset
+ h.setPointerCapture(e.pointerId);h.style.cursor='grabbing';
+ const mv=m=>{
+  const nx=Math.max(120-ww-bl,Math.min(innerWidth-120-bl,ox+m.clientX-x0)),ny=Math.max(-bt,Math.min(innerHeight-56-bt,oy+m.clientY-y0));   // the title bar always stays on screen
+  w.style.setProperty('--ox',nx+'px');w.style.setProperty('--oy',ny+'px')};
+ const up=()=>{h.style.cursor='';h.removeEventListener('pointermove',mv);h.removeEventListener('pointerup',up);h.removeEventListener('pointercancel',up)};
+ h.addEventListener('pointermove',mv);h.addEventListener('pointerup',up);h.addEventListener('pointercancel',up)})}
+dragWin($('ovh'),$('ov'));dragWin($('conh'),$('con'));
+// laptop: the console window can be resized from its bottom-right corner (the top-left corner stays put)
+(()=>{const w=$('con'),g=document.createElement('div');g.id='conrz';g.title='Formaat aanpassen';w.appendChild(g);
+ g.addEventListener('pointerdown',e=>{
+  if(!wide()||e.button)return;e.preventDefault();e.stopPropagation();
+  const r=w.getBoundingClientRect(),x0=e.clientX,y0=e.clientY,ox=parseFloat(w.style.getPropertyValue('--ox'))||0,oy=parseFloat(w.style.getPropertyValue('--oy'))||0;
+  g.setPointerCapture(e.pointerId);
+  const mv=m=>{
+   const nw=Math.max(420,Math.min(innerWidth-r.left-8,r.width+m.clientX-x0)),nh=Math.max(300,Math.min(innerHeight-r.top-8,r.height+m.clientY-y0));
+   w.style.setProperty('--cw',nw+'px');w.style.setProperty('--chh',nh+'px');
+   w.style.setProperty('--ox',(ox+(nw-r.width)/2)+'px');w.style.setProperty('--oy',(oy+(nh-r.height)/2)+'px')};   // the box grows around its centre, so shift it to keep the top-left corner in place
+  const up=()=>{g.removeEventListener('pointermove',mv);g.removeEventListener('pointerup',up);g.removeEventListener('pointercancel',up)};
+  g.addEventListener('pointermove',mv);g.addEventListener('pointerup',up);g.addEventListener('pointercancel',up)})})();
+
+
 $('cog').onclick=()=>openOv('Instellingen',$('cfg'),'cfg',$('cfgbox'));
 $('f_ar').onchange=()=>{fetch('/api/retry',{method:'POST',body:new URLSearchParams({on:$('f_ar').checked?1:0})}).catch(()=>{})};
 /* donkere modus: alleen in deze browser bewaard */
@@ -745,11 +820,15 @@ $('trx').onclick=()=>conTabSet('rx');
 $('tcli').onclick=()=>conTabSet('cli');
 function conOpen(){
  closeDD();conTabSet("cli");
+ if(wide()){   // laptop: the console takes the place of the settings window instead of opening on top of it
+  const o=$('ov'),c=$('con');
+  if(o.style.display==='flex'){c.style.setProperty('--ox',o.style.getPropertyValue('--ox')||'0px');c.style.setProperty('--oy',o.style.getPropertyValue('--oy')||'0px');hideOv()}
+ }
  $('con').style.display='flex';conOn=true;logPause=false;$('conp').textContent='Pauze';
  logPoll();
 }
 function conClose(){
- conOn=false;clearTimeout(logTm);$('con').style.display='none';$('cmd').blur();
+ conOn=false;clearTimeout(logTm);$('con').style.display='none';$('con').style.removeProperty('--ox');$('con').style.removeProperty('--oy');$('con').style.removeProperty('--cw');$('con').style.removeProperty('--chh');$('cmd').blur();
  if($('ov').style.display==='flex'){if(ovOpen)history.back();else hideOv()}   // the settings under it close too: back in the chat
 }
 $('conx').onclick=conClose;
@@ -947,7 +1026,7 @@ async function refreshSeen(){
   });
   if(ch)saveFavs(false);
   markSeen();
-  if(ddType&&!infoOpen&&!$('dd').contains(document.activeElement))buildDD();   // do not wipe a name being typed
+  if(ddType&&!infoOpen&&!$('dd').contains(document.activeElement)&&!$('rgp').contains(document.activeElement))buildDD();   // do not wipe a name being typed
  }catch(e){}
 }
 /* "n messages heard" counts what is new since you last looked: per channel the node's counter at that moment.
@@ -962,7 +1041,8 @@ function markSeen(){
 }
 function fresh(n){return rd[n]===undefined||isOff(n)?0:Math.max(0,cntOf(n)-rd[n])}
 function chips(){
- $('chCh').textContent=ddType=='rg'?'Regio':ddType?'Kanalen':(favs.ch.includes(cur.ch)?'★ ':'')+(cur.ch||'kanaal');   // the channel you are in; "Kanalen" while the list is open
+ const dt=wide()?'':ddType;
+ $('chCh').textContent=dt=='rg'?'Regio':dt?'Kanalen':(favs.ch.includes(cur.ch)?'★ ':'')+(cur.ch||'kanaal');   // the channel you are in; "Kanalen" while the list is open
  $('chRg').textContent=(cur.rg||'geen scope')+' ▾';
  txt.placeholder='Naar '+(cur.ch||'het kanaal')+'...';   // where your message goes
 }
@@ -1158,8 +1238,12 @@ function addInfo(gg,r,t,n){
   },280);
  });
 }
-function buildDD(){
- const t=ddType,dd=$('dd'),keep=dd.scrollTop;
+/* the list: on a phone one sheet; on a laptop the channels stay on the left and the regions open as a small menu under the region button */
+let wrg=false;
+function buildDD(){buildInto(ddType,$('dd'));if(wrg)buildInto('rg',$('rgp'))}
+function closeRg(){wrg=false;document.body.classList.remove('rgopen')}
+function buildInto(t,dd){
+ const keep=dd.scrollTop;
  dd.innerHTML='';
  const cnt={},age={};
  (seen[t]||[]).forEach(x=>{cnt[x.n]=x.c;age[x.n]=x.a});
@@ -1230,6 +1314,12 @@ function buildDD(){
    in the background; the order only changes if you have not touched the list yet, so rows never move under your finger */
 let ddOut=0,ddTouched=false;
 async function openDD(t){
+ if(wide()){   // laptop: the channels are always there; the regions open as a small menu under the region button
+  infoOpen=null;
+  if(t==='rg'){if(wrg){closeRg();return}wrg=true;$('rgp').style.top=(document.querySelector('header').offsetHeight+4)+'px';$('rgp').style.left=Math.max(8,Math.min($('chRg').getBoundingClientRect().left,innerWidth-356))+'px';document.body.classList.add('rgopen')}
+  else closeRg();
+  chips();buildDD();if(Date.now()-seenT>2000)refreshSeen();return
+ }
  if(ddType===t){closeDD();return}
  clearTimeout(ddOut);
  ddType=t;document.body.classList.add('ddopen');chips();
@@ -1246,6 +1336,7 @@ async function openDD(t){
 }
 ['touchstart','pointerdown','focusin'].forEach(ev=>$('dd').addEventListener(ev,()=>{ddTouched=true},{passive:true}));
 function closeDD(){
+ if(wide()){closeRg();ddType='ch';infoOpen=null;chips();buildDD();return}
  const was=$('dd').style.display==='block';
  ddType='';infoOpen=null;document.body.classList.remove('ddopen');chips();   // an unfolded channel is folded again for the next time
  clearTimeout(ddOut);
@@ -1315,7 +1406,7 @@ $('atb').onpointerdown=e=>{
   const t=e.touches[0],el=e.target;x0=t.clientX;y0=t.clientY;
   if(x0<24||!el.closest||el.closest('input,textarea,#ac'))return;
   if(!ddType&&el.closest('button,a'))return;   // in the list the rows are buttons: a swipe may start on them
-  if(ddType){ok=!!el.closest('#dd,#ddb')}
+  if(ddType&&!wide()){ok=!!el.closest('#dd,#ddb')}
   else{ok=!!el.closest('#list');if(ok)row=el.closest('.row[data-who]')}
  },{passive:true});
  document.addEventListener('touchmove',e=>{
@@ -1335,7 +1426,7 @@ $('atb').onpointerdown=e=>{
   if(!ok||mode!=='h'){done();return}
   const r=row,go=hint&&-dx>=TH;
   if(go&&r&&r.dataset.who){reply(r.dataset.who)}
-  else if(dx>=TH&&!r||dx>=TH&&r&&!hint){ddType?closeDD():openDD('ch')}
+  else if(!wide()&&(dx>=TH&&!r||dx>=TH&&r&&!hint)){ddType?closeDD():openDD('ch')}
   done();
  },{passive:true});
  document.addEventListener('touchcancel',()=>done(),{passive:true});
@@ -1376,7 +1467,10 @@ $('dn').onclick=()=>{stick=true;L.scrollTo({top:L.scrollHeight,behavior:'smooth'
 function tick(){(document.hidden?Promise.resolve():poll()).finally(()=>setTimeout(tick,document.hidden?10000:Date.now()<fast?1000:3000))}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();state()}});
 async function bootList(){await refreshSeen();if(ddType||ovOpen)return;if((seen.ch||[]).some(x=>x.n!==cur.ch&&fresh(x.n)>0))openDD('ch')}
-fit();loadFavs().then(()=>{sendWatch();return state()}).then(tick).then(bootList);setInterval(()=>{if(!document.hidden)state()},5000);
+fit();loadFavs().then(()=>{if(wide()){ddType='ch';chips();buildDD()}sendWatch();return state()}).then(tick).then(bootList);setInterval(()=>{if(!document.hidden)state()},5000);
+MQ.onchange=()=>{closeRg();const d=$('dd');document.body.classList.remove('ddopen');d.classList.remove('out');$('ddb').classList.remove('out');$('ddb').style.display='none';infoOpen=null;if(wide()){ddType='ch';chips();buildDD()}else{ddType='';chips();d.style.display='none'}};   // window made wider or narrower
+document.addEventListener('pointerdown',e=>{if(wrg&&!e.target.closest('#rgp,#chRg'))closeRg()});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&wrg)closeRg()});
 setTimeout(()=>document.body.classList.remove('boot'),2500);   // slow node: show the page anyway
 </script></body></html>
 )rawliteral";
