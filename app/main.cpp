@@ -8,6 +8,7 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <time.h>
+#include <strings.h>
 #include <esp_freertos_hooks.h>
 #include <ESPAsyncWebServer.h>
 #include <AsyncElegantOTA.h>
@@ -31,6 +32,7 @@
 #define RADIOX_FILE "/radiox"
 static volatile bool cad_on = false;                 // read by the mesh (getCADEnabled)
 static int8_t tx_dbm = LORA_TX_POWER;
+static volatile bool cross_read = false;             // console: set crosssite on = reading messages also needs the cross-site check (see denyRead)
 static volatile int pending_tx = -100;               // applied by loop(), the radio is only touched from there
 static void loadRadioX() {
   File f = SPIFFS.open(RADIOX_FILE, "r");
@@ -39,6 +41,8 @@ static void loadRadioX() {
   if (f.read((uint8_t*)&t, 1) == 1 && f.read(&c, 1) == 1) {
     if (t >= -9 && t <= 22) tx_dbm = t;
     cad_on = c ? true : false;
+    uint8_t g = 0;
+    if (f.read(&g, 1) == 1) cross_read = g ? true : false;   // older files have no third byte: off
   }
   f.close();
 }
@@ -47,6 +51,7 @@ static void saveRadioX() {
   if (!f) return;
   f.write((uint8_t)tx_dbm);
   f.write((uint8_t)(cad_on ? 1 : 0));
+  f.write((uint8_t)(cross_read ? 1 : 0));
   f.close();
 }
 
@@ -74,7 +79,7 @@ static float cpu_core[2] = {0, 0};        // percent busy per core, 1 minute ave
 
 /* ------------------------------ CONFIGURATION ------------------------------ */
 
-#define FIRMWARE_VER_TEXT "MC7580 v2.1.1"
+#define FIRMWARE_VER_TEXT "MC7580 v3.0"
 #ifndef GIT_COMMIT
   #define GIT_COMMIT "onbekend"      // set by scripts/progname.py
 #endif
@@ -213,9 +218,9 @@ static ChatMsg* slotOf(uint32_t id) {
 }
 
 // How much a stored message is worth when the pool of MAX_MSGS is full: 0 = a normal channel, 1 = a favourite
-// (2 is reserved for direct messages, later). The table is filled by purgeExcept() whenever the channel list changes.
-static uint16_t cls_tag[9];
-static uint8_t cls_val[9];
+// (2 = the private conversations). The table is filled by purgeExcept() whenever the channel list changes.
+static uint16_t cls_tag[16];
+static uint8_t cls_val[16];
 static int cls_n = 0;
 static uint8_t clsOf(uint16_t tag) {
   for (int k = 0; k < cls_n; k++) if (cls_tag[k] == tag) return cls_val[k];
@@ -296,7 +301,7 @@ static uint32_t addMsg(uint32_t ts, uint8_t hops, uint8_t kind, const char* text
 // drop the stored messages of channels that are no longer wanted (not active, not on the stored list) and note how much each kept channel is worth
 static void purgeExcept(const uint16_t* keep, const uint8_t* cls, int n) {
   xSemaphoreTake(mtx, portMAX_DELAY);
-  cls_n = n > 9 ? 9 : n;
+  cls_n = n > 16 ? 16 : n;
   for (int j = 0; j < cls_n; j++) { cls_tag[j] = keep[j]; cls_val[j] = cls[j]; }
   for (int i = 0; i < MAX_MSGS; i++) {
     if (!msgs[i].id) continue;
@@ -571,6 +576,81 @@ static uint16_t tagOf(const char* name) {
   return ((uint16_t)k[0] << 8) | k[1];
 }
 
+/* ------------------------------ DIRECT MESSAGES: DATA ------------------------------ */
+/* Conversations: at most CONV_MAX people. A conversation needs the public key of the other person (from an advert).
+   Name + key are kept in flash (/convs), the messages only in RAM. A conversation without a key yet ("pending") waits
+   for an advert with that name: the node picks the key up when it hears it.
+   Heard adverts: every chat advert the node hears stays in RAM (name + key); the page keeps its own copy on the phone. */
+#define CONV_MAX   6
+#define CONV_FILE  "/convs"
+struct Conv { uint8_t used; uint8_t has_key; uint8_t key[32]; char name[32]; };
+static Conv convs[CONV_MAX];
+struct ConvPath { uint8_t ok; uint8_t len; uint8_t b[MAX_PATH_SIZE]; };   // the route to a person that the mesh code has learned (a copy, refreshed once a second)
+static ConvPath conv_path[CONV_MAX];
+static volatile bool convs_dirty = false;
+
+#define DM_OUT_MAX 4
+#define HEARD_MAX  64
+struct Heard { uint8_t used; uint8_t hops; uint8_t type; uint8_t key[32]; char name[32]; uint32_t at; };
+static Heard heard[HEARD_MAX];
+static uint32_t adv_all = 0, adv_chat = 0, adv_rep = 0;   // adverts heard since boot: all types / people / repeaters (diagnosis)
+
+// 8 hex characters of the public key name a conversation on the page (the "channel" of its messages is "@" + that)
+static void dmId(const uint8_t* key, char* out9) { snprintf(out9, 9, "%02x%02x%02x%02x", key[0], key[1], key[2], key[3]); }
+static uint16_t dmTagId(const char* id8) {
+  char nm[12];
+  snprintf(nm, sizeof(nm), "@%s", id8);
+  return tagOf(nm);
+}
+static uint16_t dmTag(const uint8_t* key) {
+  char id[9];
+  dmId(key, id);
+  return dmTagId(id);
+}
+
+static void saveConvs() {
+  File f = SPIFFS.open(CONV_FILE, "w");
+  if (f) {
+    f.write((const uint8_t*)convs, sizeof(convs));
+    f.close();
+  }
+}
+
+static void loadConvs() {
+  File f = SPIFFS.open(CONV_FILE, "r");
+  if (f) {
+    if (f.size() == sizeof(convs)) f.read((uint8_t*)convs, sizeof(convs));
+    f.close();
+  }
+  for (int i = 0; i < CONV_MAX; i++) convs[i].name[sizeof(convs[i].name) - 1] = 0;
+}
+
+static void heardAdd(const uint8_t* key, const char* name, uint8_t hops, uint8_t type) {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  int slot = -1, free_slot = -1, old = 0;
+  uint32_t now = millis();
+  for (int i = 0; i < HEARD_MAX; i++) {
+    if (!heard[i].used) { if (free_slot < 0) free_slot = i; continue; }
+    if (memcmp(heard[i].key, key, 32) == 0) { slot = i; break; }
+    // when full, the oldest repeater goes first: people (the ones you can chat with) are kept longest
+    bool i_chat = heard[i].type == ADV_TYPE_CHAT, old_chat = heard[old].type == ADV_TYPE_CHAT;
+    bool better = i_chat != old_chat
+      ? (!i_chat && old_chat)
+      : (uint32_t)(now - heard[i].at) > (uint32_t)(now - heard[old].at);
+    if (better) old = i;
+  }
+  if (slot < 0) slot = free_slot >= 0 ? free_slot : old;
+  Heard& h = heard[slot];
+  h.used = 1;
+  h.hops = hops;
+  h.type = type;
+  memcpy(h.key, key, 32);
+  memset(h.name, 0, sizeof(h.name));
+  strncpy(h.name, name, sizeof(h.name) - 1);
+  h.at = now ? now : 1;
+  xSemaphoreGive(mtx);
+}
+
 static void parseStore(const String& csv) {
   store_n = 0;
   int pos = 0;
@@ -772,11 +852,47 @@ protected:
   bool isAutoAddEnabled() const override { return false; }   // no contacts, but we learn repeater names
   bool shouldAutoAddContactType(uint8_t type) const override { return false; }
   void onDiscoveredContact(ContactInfo& contact, bool is_new, uint8_t path_len, const uint8_t* path) override {
-    if (contact.type == ADV_TYPE_REPEATER) repAdd(contact.id.pub_key, contact.name);
+    adv_all++;
+    DLOG.printf("[%us] advert %s type %u hops %u\n", (unsigned)(millis() / 1000), contact.name, contact.type, path_len & 63);
+    if (contact.type == ADV_TYPE_REPEATER) { adv_rep++; repAdd(contact.id.pub_key, contact.name); }
+    else if (contact.type == ADV_TYPE_CHAT) adv_chat++;
+    if (contact.type == ADV_TYPE_NONE) return;
+    heardAdd(contact.id.pub_key, contact.name, path_len & 63, contact.type);   // every kind: people, repeaters, rooms, sensors
+    if (contact.type == ADV_TYPE_CHAT) dmCatch(contact);
   }
   void onContactPathUpdated(const ContactInfo& contact) override {}
-  ContactInfo* processAck(const uint8_t* data) override { return NULL; }
-  void onMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char* text) override {}
+  // a private message arrived (only people we have a key for can be decrypted)
+  void onMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char* text) override {
+    // the sender repeats a message when it missed our ack: show it once (same sender, same send time, same text)
+    uint32_t th = 5381;
+    for (const char* q = text; *q; q++) th = th * 33 + (uint8_t)*q;
+    for (int i = 0; i < 8; i++) {
+      if (dm_seen[i].ts == sender_timestamp && dm_seen[i].h == th && memcmp(dm_seen[i].key, from.id.pub_key, 4) == 0) return;
+    }
+    memcpy(dm_seen[dm_seen_next].key, from.id.pub_key, 4);
+    dm_seen[dm_seen_next].ts = sender_timestamp;
+    dm_seen[dm_seen_next].h = th;
+    dm_seen_next = (dm_seen_next + 1) % 8;
+    char line[200];
+    snprintf(line, sizeof(line), "%s: %s", from.name, text);
+    addMsg(getRTCClock()->getCurrentTime(), pkt->isRouteDirect() ? 0 : (pkt->path_len & 63), 0, line, pkt, dmTag(from.id.pub_key));
+  }
+  // the other side confirms a private message: delivered
+  ContactInfo* processAck(const uint8_t* data) override {
+    for (int i = 0; i < DM_OUT_MAX; i++) {
+      DmOut& o = dm_out[i];
+      if (!o.used) continue;
+      for (int a = 0; a < o.n; a++) {
+        if (memcmp(&o.acks[a], data, 4) != 0) continue;
+        ContactInfo* c = lookupContactByPubKey(o.key, 4);
+        markMsg(o.id, 2, false, 0);
+        msgRetryInfo(o.id, o.n - 1, 0);
+        o.used = 0;
+        return c;
+      }
+    }
+    return NULL;
+  }
   void onCommandDataRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char* text) override {}
   void onCLICommandRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char* text, char* reply) override {}
   void onSignedMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const uint8_t* sender_prefix, const char* text) override {}
@@ -845,7 +961,13 @@ protected:
 
   // all outgoing flood traffic: 2-byte path hash, plus region scope when configured
   void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay_millis = 0) override {
-    pkt->calculatePacketHash(last_hash);
+    pkt->calculatePacketHash(last_hash);   // trackLast() ties this hash to the message
+    floodOut(pkt, delay_millis);
+  }
+  void sendFloodScoped(const ContactInfo& recipient, mesh::Packet* pkt, uint32_t delay_millis = 0) override {
+    floodOut(pkt, delay_millis);
+  }
+  void floodOut(mesh::Packet* pkt, uint32_t delay_millis) {
     if (has_scope) {
       uint16_t codes[2];
       codes[0] = scope_key.calcTransportCode(pkt);
@@ -855,8 +977,33 @@ protected:
       sendFlood(pkt, delay_millis, PATH_HASH_BYTES);
     }
   }
-  void sendFloodScoped(const ContactInfo& recipient, mesh::Packet* pkt, uint32_t delay_millis = 0) override {
-    sendFlood(pkt, delay_millis, PATH_HASH_BYTES);
+
+  // private messages we sent and wait for an ack of (up to 3 tries; the last one is sent as flood)
+  struct DmOut { uint8_t used; uint8_t n; uint8_t key[4]; uint32_t id; uint32_t ts; uint32_t deadline; uint32_t acks[3]; char text[161]; };
+  DmOut dm_out[DM_OUT_MAX];
+  struct DmSeen { uint8_t key[4]; uint32_t ts; uint32_t h; };
+  DmSeen dm_seen[8];   // the last private messages received, to drop repeated copies
+  uint8_t dm_seen_next;
+
+  // someone we wait for (a conversation without key) just sent an advert: keep its key
+  void dmCatch(const ContactInfo& c) {
+    bool hit = false;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool known = false;
+    for (int i = 0; i < CONV_MAX; i++) if (convs[i].used && convs[i].has_key && memcmp(convs[i].key, c.id.pub_key, 32) == 0) known = true;
+    for (int i = 0; i < CONV_MAX && !known && !hit; i++) {
+      if (!convs[i].used || convs[i].has_key) continue;
+      if (strcasecmp(convs[i].name, c.name) != 0) continue;
+      memcpy(convs[i].key, c.id.pub_key, 32);
+      convs[i].has_key = 1;
+      hit = true;
+    }
+    xSemaphoreGive(mtx);
+    if (hit) {
+      convs_dirty = true;
+      dmApplyContacts();
+      refreshChannels();
+    }
   }
 
 public:
@@ -867,6 +1014,9 @@ public:
     cur_channel[0] = 0;
     memset(tracks, 0, sizeof(tracks));
     memset(last_hash, 0, sizeof(last_hash));
+    memset(dm_out, 0, sizeof(dm_out));
+    memset(dm_seen, 0, sizeof(dm_seen));
+    dm_seen_next = 0;
     track_next = 0;
   }
 
@@ -922,8 +1072,8 @@ public:
 
   // slot 0 = the channel we send on, slots 1.. = favourites that are listened to in the background
   void refreshChannels() {
-    uint16_t keep[STORE_MAX + 1];
-    uint8_t cls[STORE_MAX + 1];
+    uint16_t keep[STORE_MAX + 1 + CONV_MAX];
+    uint8_t cls[STORE_MAX + 1 + CONV_MAX];
     int nk = 0;
     keep[nk] = active_tag;
     cls[nk] = 0;
@@ -946,10 +1096,121 @@ public:
       memset(&cd, 0, sizeof(cd));
       setChannel(idx, cd);
     }
+    uint8_t ck[CONV_MAX][32];
+    int nc = 0;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    for (int i = 0; i < CONV_MAX; i++) if (convs[i].used && convs[i].has_key) memcpy(ck[nc++], convs[i].key, 32);
+    xSemaphoreGive(mtx);
+    for (int i = 0; i < nc; i++) { keep[nk] = dmTag(ck[i]); cls[nk] = 2; nk++; }   // private conversations: kept longest
     purgeExcept(keep, cls, nk);
   }
 
   const uint8_t* myPubKey() const { return self_id.pub_key; }
+
+  // make the mesh know the people of our conversations (call after boot and after every change)
+  void dmApplyContacts() {
+    for (int i = 0; i < CONV_MAX; i++) {
+      uint8_t key[32];
+      char name[32];
+      bool ok = false;
+      xSemaphoreTake(mtx, portMAX_DELAY);
+      if (convs[i].used && convs[i].has_key) { memcpy(key, convs[i].key, 32); memcpy(name, convs[i].name, 32); ok = true; }
+      xSemaphoreGive(mtx);
+      if (!ok) continue;
+      ContactInfo* c = lookupContactByPubKey(key, 32);
+      if (c) { strncpy(c->name, name, sizeof(c->name) - 1); continue; }
+      ContactInfo ci;
+      memset(&ci, 0, sizeof(ci));
+      ci.id = mesh::Identity(key);
+      strncpy(ci.name, name, sizeof(ci.name) - 1);
+      ci.type = ADV_TYPE_CHAT;
+      ci.out_path_len = OUT_PATH_UNKNOWN;
+      ci.lastmod = getRTCClock()->getCurrentTime();
+      addContact(ci);
+    }
+  }
+
+  // forget the key of one person (the conversation itself is removed by the caller)
+  void dmForget(const uint8_t* key) {
+    ContactInfo* c = lookupContactByPubKey(key, 32);
+    if (c) removeContact(*c);
+    for (int i = 0; i < DM_OUT_MAX; i++) if (dm_out[i].used && memcmp(dm_out[i].key, key, 4) == 0) dm_out[i].used = 0;
+  }
+
+  // send a private message to the conversation with this key
+  bool dmSend(const uint8_t* key, const char* text, uint32_t now) {
+    uint16_t tag = dmTag(key);
+    ContactInfo* c = lookupContactByPubKey(key, 32);
+    if (!c) { addMsg(now, 0, 2, "(nog geen advert van deze persoon)", NULL, tag); return false; }
+    int slot = -1;
+    for (int i = 0; i < DM_OUT_MAX; i++) if (!dm_out[i].used) { slot = i; break; }
+    if (slot < 0) {   // all busy: the oldest gives up
+      slot = 0;
+      for (int i = 1; i < DM_OUT_MAX; i++) if (dm_out[i].id < dm_out[slot].id) slot = i;
+      msgRetryInfo(dm_out[slot].id, dm_out[slot].n ? dm_out[slot].n - 1 : 0, 1);
+    }
+    uint32_t ack = 0, est = 0;
+    int rc = sendMessage(*c, now, 0, text, ack, est);
+    if (rc == MSG_SEND_FAILED) { addMsg(now, 0, 2, "(versturen mislukt, bericht te lang?)", NULL, tag); return false; }
+    char line[200];
+    snprintf(line, sizeof(line), "%s: %s", sender_name, text);
+    uint32_t id = addMsg(now, 0, 1, line, NULL, tag);
+    markMsg(id, 1, false, 0);
+    DmOut& o = dm_out[slot];
+    memset(&o, 0, sizeof(o));
+    o.used = 1;
+    o.n = 1;
+    memcpy(o.key, key, 4);
+    o.id = id;
+    o.ts = now;
+    o.acks[0] = ack;
+    o.deadline = millis() + est + 1000;
+    strncpy(o.text, text, sizeof(o.text) - 1);
+    return true;
+  }
+
+  // no ack in time: send again (3 tries in all), then give up
+  void dmTick() {
+    uint32_t t = millis();
+    static uint32_t path_t = 0;
+    if ((uint32_t)(t - path_t) > 1000) {   // copy the learned routes for the page (the contact list belongs to this thread)
+      path_t = t;
+      xSemaphoreTake(mtx, portMAX_DELAY);
+      for (int i = 0; i < CONV_MAX; i++) {
+        conv_path[i].ok = 0;
+        if (!convs[i].used || !convs[i].has_key) continue;
+        ContactInfo* c = lookupContactByPubKey(convs[i].key, 32);
+        if (!c || c->out_path_len == OUT_PATH_UNKNOWN) continue;
+        uint8_t pl = c->out_path_len;
+        size_t nb = (size_t)(pl & 63) * ((pl >> 6) + 1);
+        if (nb > sizeof(conv_path[i].b)) continue;
+        memcpy(conv_path[i].b, c->out_path, nb);
+        conv_path[i].len = pl;
+        conv_path[i].ok = 1;
+      }
+      xSemaphoreGive(mtx);
+    }
+    for (int i = 0; i < DM_OUT_MAX; i++) {
+      DmOut& o = dm_out[i];
+      if (!o.used || (int32_t)(t - o.deadline) < 0) continue;
+      ContactInfo* c = lookupContactByPubKey(o.key, 4);
+      if (!c || o.n >= 3) { msgRetryInfo(o.id, o.n ? o.n - 1 : 0, 1); o.used = 0; continue; }
+      if (o.n == 2) c->out_path_len = OUT_PATH_UNKNOWN;   // last try: flood, the old path may be stale
+      uint32_t ack = 0, est = 0;
+      if (sendMessage(*c, o.ts, o.n, o.text, ack, est) == MSG_SEND_FAILED) { msgRetryInfo(o.id, o.n - 1, 1); o.used = 0; continue; }
+      o.acks[o.n++] = ack;
+      o.deadline = millis() + est + 1000;
+      msgRetryInfo(o.id, o.n - 1, 0);
+    }
+  }
+
+  // our own advert: lets others (who wait for it) pick up our key
+  bool sendAdvert() {
+    mesh::Packet* p = createSelfAdvert(sender_name);
+    if (!p) return false;
+    floodOut(p, 0);
+    return true;
+  }
 
   // the private key (64 bytes): same format as the MeshCore apps use for their prv.key backup
   void exportPrv(uint8_t* out64) { self_id.writeTo(out64, 64); }
@@ -995,6 +1256,18 @@ static char sw_channel[32];
 static char sw_scope[32];
 static bool sw_set_channel = false, sw_set_scope = false;
 static volatile uint32_t last_web = 0;   // last time a page polled us
+
+// private messages: hand-over from the web task to loop()
+static volatile bool pending_conv = false;   // add or remove a conversation
+static uint8_t pc_op = 0;                    // 1 = add, 2 = remove
+static char pc_name[32];
+static uint8_t pc_key[32];
+static bool pc_has_key = false;
+static volatile bool pending_dm = false;     // a private message to send
+static uint8_t pd_key[32];
+static char pd_text[161];
+static uint32_t pd_time = 0;
+static volatile bool pending_adv = false;    // send our own advert
 
 // refuse the bigger answers when memory is nearly gone, instead of crashing
 static bool heapLow() { return ESP.getFreeHeap() < 30000; }
@@ -1082,6 +1355,9 @@ static bool denyCross(AsyncWebServerRequest* r) {
   r->send(403, "text/plain", "verzoek van een andere website geweigerd");
   return true;
 }
+// the routes that show messages and conversations: only checked when "set crosssite on" (a host name with dots, like
+// mc7580.fritz.box, is refused then; an IP address and mc7580.local always work)
+static bool denyRead(AsyncWebServerRequest* r) { return cross_read && denyCross(r); }
 
 static void scanNetworks() {
   WiFi.mode(WIFI_STA);
@@ -1368,13 +1644,43 @@ static String runCmd(String c) {
   char b[200];
   String o;
   if (c == "help" || c == "?") {
-    o = "help      deze lijst\nlock          status van de vergrendeling\nlock on <ww>  vergrendelen (eerste keer: stelt het wachtwoord in)\nunlock <ww>   ontgrendelen voor 10 minuten\nlock pw <ww>  nieuw wachtwoord (ontgrendeld)\nlock off      lock helemaal uit, wachtwoord gewist (ontgrendeld)\nget cad   channel activity detection (aan/uit)\nset cad on|off\nget tx    zendvermogen in dbm\nset tx N  zendvermogen, -9..22 dbm\nstatus    overzicht van de node\nheap      geheugen\nflash     flashgebruik\ncpu       processorbelasting\nwifi      wifi-gegevens\nradio     radio-instellingen en drukte\nmsgs      aantal opgeslagen berichten\nuptime    hoe lang de node draait\nversion   versie en bouwtijd\ndisplay   scherm weer 30 seconden aan\nreboot    node herstarten\nclear     scherm leegmaken\n";
+    o =
+      "help          deze lijst\n"
+      "advert        eigen advert sturen\n"
+      "lock          stand van het slot\n"
+      "lock on <ww>  vergrendelen\n"
+      "unlock <ww>   10 min ontgrendelen\n"
+      "lock pw <ww>  nieuw wachtwoord\n"
+      "lock off      slot uitzetten\n"
+      "get cad       CAD aan of uit?\n"
+      "set cad on|off\n"
+      "get tx        zendvermogen (dBm)\n"
+      "set tx N      -9 tot 22 dBm\n"
+      "get crosssite stand tonen\n"
+      "set crosssite on|off\n"
+      "status        overzicht van de node\n"
+      "heap          geheugen\n"
+      "flash         flashgebruik\n"
+      "cpu           processorbelasting\n"
+      "wifi          wifi-gegevens\n"
+      "radio         radio en drukte\n"
+      "msgs          aantal berichten\n"
+      "uptime        looptijd\n"
+      "version       versie en bouwtijd\n"
+      "display       scherm 30 s aan\n"
+      "reboot        herstarten\n"
+      "clear         scherm leegmaken\n"
+      "update        firmware-update\n";
+  } else if (c == "advert") {
+    pending_adv = true;   // loop() sends it
+    o = "advert wordt verstuurd\n";
   } else if (c == "get" || c.startsWith("get ")) {
     String k = c.length() > 4 ? c.substring(4) : String("");
     k.trim();
     if (k == "cad") { snprintf(b, sizeof(b), "cad %s\n", cad_on ? "on" : "off"); o = b; }
     else if (k == "tx") { snprintf(b, sizeof(b), "tx %d dbm\n", (int)tx_dbm); o = b; }
-    else o = "get cad | get tx\n";
+    else if (k == "crosssite") { snprintf(b, sizeof(b), "crosssite %s\n", cross_read ? "on" : "off"); o = b; }
+    else o = "get cad | get tx | get crosssite\n";
   } else if (c.startsWith("set ") && isLocked()) {
     o = "vergrendeld: typ eerst unlock <wachtwoord>\n";
   } else if (c.startsWith("set ")) {
@@ -1389,6 +1695,11 @@ static String runCmd(String c) {
       saveRadioX();
       snprintf(b, sizeof(b), "cad %s (bewaard)\n", cad_on ? "on" : "off");
       o = b;
+    } else if (key == "crosssite" && (val == "on" || val == "1" || val == "off" || val == "0")) {
+      cross_read = (val == "on" || val == "1");
+      saveRadioX();
+      snprintf(b, sizeof(b), "crosssite %s (bewaard)\n", cross_read ? "on" : "off");
+      o = b;
     } else if (key == "tx" && val.length()) {
       char* endp = NULL;
       long v = strtol(val.c_str(), &endp, 10);
@@ -1401,7 +1712,7 @@ static String runCmd(String c) {
         snprintf(b, sizeof(b), "tx %d dbm (bewaard)\n", (int)v);
         o = b;
       }
-    } else o = "set cad on|off | set tx -9..22\n";
+    } else o = "set cad on|off | set tx -9..22 | set crosssite on|off\n";
   } else if (c == "version") {
     snprintf(b, sizeof(b), "%s commit %s, gebouwd %lu (unix)\n", FIRMWARE_VER_TEXT, GIT_COMMIT, (unsigned long)BUILD_EPOCH);
     o = b;
@@ -1436,7 +1747,7 @@ static String runCmd(String c) {
     snprintf(b, sizeof(b), "%d van %d berichten in het geheugen\n", msgCount(), MAX_MSGS);
     o = b;
   } else if (c == "status") {
-    snprintf(b, sizeof(b), "%s %s | kanaal %s scope %s\n", FIRMWARE_VER_TEXT, GIT_COMMIT, prefs.channel, prefs.scope[0] ? prefs.scope : "(geen)");
+    snprintf(b, sizeof(b), "%s %s | groep %s scope %s\n", FIRMWARE_VER_TEXT, GIT_COMMIT, prefs.channel, prefs.scope[0] ? prefs.scope : "(geen)");
     o = b;
     o += runCmd("lock") + runCmd("radio") + runCmd("wifi") + runCmd("cpu") + runCmd("heap") + runCmd("flash") + runCmd("msgs");
     snprintf(b, sizeof(b), "klok %s\n", ntp_ok ? "ntp" : "niet gesynchroniseerd");
@@ -1579,6 +1890,7 @@ static void setupWeb() {
   });
 
   server.on("/api/messages", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyRead(r)) return;
     last_web = millis();
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
     uint32_t after = 0;
@@ -1588,9 +1900,22 @@ static void setupWeb() {
     xSemaphoreTake(mtx, portMAX_DELAY);
     uint16_t tag = active_tag;
     if (r->hasParam("ch")) {
-      char nm[32];
-      normName(nm, sizeof(nm), r->getParam("ch")->value(), true);
-      if (nm[0]) tag = tagOf(nm);
+      String chv = r->getParam("ch")->value();
+      if (chv.length() == 9 && chv[0] == '@') {   // a private conversation: "@" + 8 hex characters of the key
+        char id8[9];
+        bool okh = true;
+        for (int i = 0; i < 8; i++) {
+          int hv = hexVal(chv[1 + i]);
+          if (hv < 0) okh = false;
+          id8[i] = "0123456789abcdef"[hv < 0 ? 0 : hv];
+        }
+        id8[8] = 0;
+        tag = okh ? dmTagId(id8) : 0;
+      } else {
+        char nm[32];
+        normName(nm, sizeof(nm), chv, true);
+        if (nm[0]) tag = tagOf(nm);
+      }
     }
     int n = 0;
     for (int i = 0; i < MAX_MSGS; i++) if (msgs[i].id && msgs[i].ch == tag) ord[n++] = i;
@@ -1633,6 +1958,7 @@ static void setupWeb() {
 
   // details of one message: text, receive path (repeaters) or the repeated copies of our own message
   server.on("/api/msg", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyRead(r)) return;
     uint32_t id = r->hasParam("i") ? strtoul(r->getParam("i")->value().c_str(), NULL, 10) : 0;
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
     String j;
@@ -1732,8 +2058,8 @@ static void setupWeb() {
     sw_set_scope = false;
     if (has_ch) {
       normName(sw_channel, sizeof(sw_channel), param(r, "channel"), true);
-      if (!sw_channel[0]) { r->send(400, "text/plain", "ongeldige kanaalnaam"); return; }
-      if (lk && !channelKnown(sw_channel)) { r->send(403, "text/plain", "vergrendeld: nieuwe kanalen toevoegen kan niet"); return; }
+      if (!sw_channel[0]) { r->send(400, "text/plain", "ongeldige groepsnaam"); return; }
+      if (lk && !channelKnown(sw_channel)) { r->send(403, "text/plain", "vergrendeld: nieuwe groepen toevoegen kan niet"); return; }
       sw_set_channel = true;
     }
     if (has_sc) {
@@ -1752,7 +2078,7 @@ static void setupWeb() {
     if (denyLocked(r)) return;
     char nm[24];
     normName(nm, sizeof(nm), param(r, "ch"), true);
-    if (!nm[0] || strcmp(nm, "public") == 0) { r->send(400, "text/plain", "ongeldige kanaalnaam"); return; }
+    if (!nm[0] || strcmp(nm, "public") == 0) { r->send(400, "text/plain", "ongeldige groepsnaam"); return; }
     String k = param(r, "k");
     k.trim();
     k.toLowerCase();
@@ -1769,7 +2095,7 @@ static void setupWeb() {
       }
     }
     if (pending_key) { r->send(429, "text/plain", "bezig"); return; }
-    if (!rm && keyFind(nm) < 0 && key_n >= KEY_MAX) { r->send(400, "text/plain", "maximaal 8 privékanalen"); return; }
+    if (!rm && keyFind(nm) < 0 && key_n >= KEY_MAX) { r->send(400, "text/plain", "maximaal 8 privégroepen"); return; }
     xSemaphoreTake(mtx, portMAX_DELAY);
     strcpy(pk_name, nm);
     memcpy(pk_val, v, 16);
@@ -1860,6 +2186,193 @@ static void setupWeb() {
   });
 
   // auto-repeat settings, applied immediately (no restart)
+  // ---- private conversations ----
+  // every chat advert heard since boot (name, key, hops, seconds ago); the page saves them on the phone
+  server.on("/api/adverts", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyRead(r)) return;
+    last_web = millis();
+    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    AsyncResponseStream* out = r->beginResponseStream("application/json");
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    out->printf("{\"all\":%u,\"chat\":%u,\"rep\":%u,\"a\":[", (unsigned)adv_all, (unsigned)adv_chat, (unsigned)adv_rep);   // counts since boot: all, people, repeaters
+    uint32_t now = millis();
+    bool comma = false;
+    for (int i = 0; i < HEARD_MAX; i++) {
+      if (!heard[i].used) continue;
+      if (comma) out->print(",");
+      comma = true;
+      out->printf("{\"k\":\"%s\",\"n\":\"", hexStr(heard[i].key, 32).c_str());
+      out->print(jsonEsc(heard[i].name));
+      out->printf("\",\"y\":%u,\"h\":%u,\"a\":%u}", heard[i].type, heard[i].hops, (unsigned)((now - heard[i].at) / 1000));
+    }
+    xSemaphoreGive(mtx);
+    out->print("]}");
+    r->send(out);
+  });
+
+  // the conversations: id (8 hex of the key, empty while we still wait for an advert), name, key, number of stored
+  // messages, id and time of the last one
+  server.on("/api/convs", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyRead(r)) return;
+    last_web = millis();
+    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    String j = "{\"max\":" + String(CONV_MAX) + ",\"c\":[";
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool comma = false;
+    for (int i = 0; i < CONV_MAX; i++) {
+      if (!convs[i].used) continue;
+      uint32_t cnt = 0, last = 0, lts = 0, cin = 0;
+      uint8_t lkind = 0, lstate = 0, lfail = 0;
+      char lx[64];
+      lx[0] = 0;
+      char id8[9];
+      id8[0] = 0;
+      if (convs[i].has_key) {
+        dmId(convs[i].key, id8);
+        uint16_t tag = dmTag(convs[i].key);
+        for (int k = 0; k < MAX_MSGS; k++) {
+          if (!msgs[k].id || msgs[k].ch != tag) continue;
+          cnt++;
+          if (msgs[k].kind == 0) cin++;
+          if (msgs[k].id > last) {
+            last = msgs[k].id; lts = msgs[k].ts;
+            lkind = msgs[k].kind; lstate = msgs[k].state; lfail = msgs[k].fail;
+            const char* tx = msgs[k].text;
+            const char* sep = strstr(tx, ": ");
+            if (sep && sep - tx < 40) tx = sep + 2;   // the preview is the text without the sender name
+            size_t n = strlen(tx);
+            if (n > 60) { n = 60; while (n > 0 && (((uint8_t)tx[n]) & 0xC0) == 0x80) n--; }   // do not cut a character in two
+            memcpy(lx, tx, n);
+            lx[n] = 0;
+          }
+        }
+      }
+      if (comma) j += ",";
+      comma = true;
+      j += "{\"id\":\"" + String(id8) + "\",\"n\":\"" + jsonEsc(convs[i].name) + "\",\"p\":" + String(convs[i].has_key ? 0 : 1);
+      j += ",\"k\":\"" + (convs[i].has_key ? hexStr(convs[i].key, 32) : String("")) + "\"";
+      j += ",\"c\":" + String((unsigned)cnt) + ",\"l\":" + String((unsigned)last) + ",\"t\":" + String((unsigned)lts);
+      // for the list on the page: messages received, and the last message (kind, state, failed, text)
+      j += ",\"ci\":" + String((unsigned)cin) + ",\"lk\":" + String(lkind) + ",\"ls\":" + String(lstate) + ",\"lf\":" + String(lfail) + ",\"lx\":\"" + jsonEsc(lx) + "\"";
+      // the route: 255 = not known yet (the first message goes as flood), else hops (low 6 bits) and hash size (top 2 bits), plus the hash bytes
+      if (convs[i].has_key && conv_path[i].ok) {
+        uint8_t pl = conv_path[i].len;
+        j += ",\"pl\":" + String((unsigned)pl) + ",\"pp\":\"" + hexStr(conv_path[i].b, (pl & 63) * ((pl >> 6) + 1)) + "\"}";
+      } else {
+        j += ",\"pl\":255,\"pp\":\"\"}";
+      }
+    }
+    xSemaphoreGive(mtx);
+    j += "]}";
+    r->send(200, "application/json", j);
+  });
+
+  // op=add: n = name, k = key (64 hex) when known; without key the node waits for an advert with that name.
+  // op=del: id = the 8 hex characters, or n = name for one that still waits.
+  server.on("/api/conv", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    if (denyLocked(r)) return;
+    if (pending_conv) { r->send(429, "text/plain", "even wachten"); return; }
+    String op = param(r, "op");
+    String nm = param(r, "n");
+    nm.trim();
+    if (nm.length() > 31) nm = nm.substring(0, 31);
+    for (unsigned i = 0; i < nm.length(); i++) if ((uint8_t)nm[i] < 0x20) { r->send(400, "text/plain", "ongeldige naam"); return; }
+    if (op == "add") {
+      if (nm.length() == 0) { r->send(400, "text/plain", "naam ontbreekt"); return; }
+      String k = param(r, "k");
+      uint8_t key[32];
+      bool hk = k.length() > 0;
+      if (hk) {
+        if (k.length() != 64) { r->send(400, "text/plain", "een sleutel heeft 64 hex-tekens"); return; }
+        bool nz = false;
+        for (int i = 0; i < 32; i++) {
+          int a = hexVal(k[2 * i]), b = hexVal(k[2 * i + 1]);
+          if (a < 0 || b < 0) { r->send(400, "text/plain", "alleen hex-tekens (0-9, a-f)"); return; }
+          key[i] = (uint8_t)(a * 16 + b);
+          if (key[i]) nz = true;
+        }
+        if (!nz || memcmp(key, the_mesh.myPubKey(), 32) == 0) { r->send(400, "text/plain", "ongeldige sleutel"); return; }
+      }
+      xSemaphoreTake(mtx, portMAX_DELAY);
+      int used = 0;
+      bool dup = false;
+      for (int i = 0; i < CONV_MAX; i++) {
+        if (!convs[i].used) continue;
+        used++;
+        if (hk && convs[i].has_key && memcmp(convs[i].key, key, 32) == 0) dup = true;
+        if (!hk && !convs[i].has_key && strcasecmp(convs[i].name, nm.c_str()) == 0) dup = true;
+      }
+      xSemaphoreGive(mtx);
+      if (!dup && used >= CONV_MAX) { r->send(409, "text/plain", "maximaal 6 gesprekken"); return; }
+      strncpy(pc_name, nm.c_str(), sizeof(pc_name) - 1);
+      pc_name[sizeof(pc_name) - 1] = 0;
+      pc_has_key = hk;
+      if (hk) memcpy(pc_key, key, 32);
+      pc_op = 1;
+      pending_conv = true;
+      char id8[9];
+      id8[0] = 0;
+      if (hk) dmId(key, id8);
+      r->send(200, "text/plain", String(id8));
+    } else if (op == "del") {
+      String id = param(r, "id");
+      if (id.length() == 8) {
+        for (int i = 0; i < 8; i++) if (hexVal(id[i]) < 0) { r->send(400, "text/plain", "ongeldig id"); return; }
+        id.toLowerCase();
+      } else if (id.length() != 0) { r->send(400, "text/plain", "ongeldig id"); return; }
+      else if (nm.length() == 0) { r->send(400, "text/plain", "id of naam ontbreekt"); return; }
+      strncpy(pc_name, nm.c_str(), sizeof(pc_name) - 1);
+      pc_name[sizeof(pc_name) - 1] = 0;
+      memset(pc_key, 0, sizeof(pc_key));
+      pc_has_key = id.length() == 8;
+      for (int i = 0; i < 4 && pc_has_key; i++) pc_key[i] = (uint8_t)(hexVal(id[2 * i]) * 16 + hexVal(id[2 * i + 1]));   // only the first 4 bytes
+      pc_op = 2;
+      pending_conv = true;
+      r->send(200, "text/plain", "ok");
+    } else {
+      r->send(400, "text/plain", "onbekende actie");
+    }
+  });
+
+  // a private message: id = the 8 hex characters of the conversation
+  server.on("/api/dm", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    String id = param(r, "id");
+    String text = param(r, "text");
+    text.trim();
+    if (text.length() == 0) { r->send(400, "text/plain", "leeg bericht"); return; }
+    if (text.length() > 150) { r->send(400, "text/plain", "bericht te lang"); return; }
+    if (id.length() != 8) { r->send(400, "text/plain", "ongeldig id"); return; }
+    uint8_t p4[4];
+    for (int i = 0; i < 4; i++) {
+      int a = hexVal(id[2 * i]), b = hexVal(id[2 * i + 1]);
+      if (a < 0 || b < 0) { r->send(400, "text/plain", "ongeldig id"); return; }
+      p4[i] = (uint8_t)(a * 16 + b);
+    }
+    if (pending_dm) { r->send(429, "text/plain", "vorig bericht wordt nog verstuurd"); return; }
+    bool found = false;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    for (int i = 0; i < CONV_MAX; i++) {
+      if (convs[i].used && convs[i].has_key && memcmp(convs[i].key, p4, 4) == 0) { memcpy(pd_key, convs[i].key, 32); found = true; break; }
+    }
+    xSemaphoreGive(mtx);
+    if (!found) { r->send(404, "text/plain", "onbekend gesprek of nog geen advert"); return; }
+    strncpy(pd_text, text.c_str(), sizeof(pd_text) - 1);
+    pd_text[sizeof(pd_text) - 1] = 0;
+    pd_time = strtoul(param(r, "t").c_str(), NULL, 10);
+    pending_dm = true;
+    r->send(200, "text/plain", "ok");
+  });
+
+  // send our own advert (so people who wait for us get our key)
+  server.on("/api/advert", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    if (pending_adv) { r->send(429, "text/plain", "even wachten"); return; }
+    pending_adv = true;
+    r->send(200, "text/plain", "ok");
+  });
+
   server.on("/api/retry", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
@@ -1924,7 +2437,7 @@ static void setupWeb() {
       String s = param(r, "ssid");
       s.trim();
       String pw = param(r, "pass");
-      if (s != String(p.ssid) || pw.length()) {
+      if (s.length() && (s != String(p.ssid) || pw.length())) {   // an empty name never wipes the saved wifi (a page that could not load sends empty fields)
         strncpy(p.ssid, s.c_str(), sizeof(p.ssid) - 1);
         p.ssid[sizeof(p.ssid) - 1] = 0;
         strncpy(p.pass, pw.c_str(), sizeof(p.pass) - 1);
@@ -1934,6 +2447,25 @@ static void setupWeb() {
     pending_prefs = p;
     pending_save = true;
     r->send(200, "text/plain", "ok");
+  });
+
+  // overview of the API pages, handy for diagnosis (also in the README).
+  // MUST stay the LAST route: the web server lets "/api" also answer every "/api/..." address that is registered after it.
+  server.on("/api", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (r->url() != "/api" && r->url() != "/api/") { r->send(404, "text/plain", "onbekende pagina, zie /api"); return; }   // only the overview itself
+    r->send(200, "text/plain; charset=utf-8",
+      "MC7580 API (GET: open in de browser; POST: alleen via de pagina)\n"
+      "GET  /ping            leeft de node\n"
+      "GET  /api/state       status: radio, wifi, naam, groep, versie\n"
+      "GET  /api/messages    berichten (?ch=#groep of @id, ?after=nummer)\n"
+      "GET  /api/msg         details van een bericht (?i=nummer)\n"
+      "GET  /api/seen        wat de node gehoord heeft per groep en regio\n"
+      "GET  /api/adverts     adverts die de node heeft gehoord (naam, sleutel)\n"
+      "GET  /api/convs       gesprekken (directe berichten)\n"
+      "GET  /api/favs        favorieten van de pagina\n"
+      "GET  /api/log         seriele log (?after=positie)\n"
+      "GET  /api/rx          ontvangen pakketten (ruwe lijst)\n"
+      "POST /api/send /api/dm /api/conv /api/advert /api/switch /api/store /api/key /api/watch /api/settings /api/retry /api/cmd\n");
   });
 
   server.onNotFound([](AsyncWebServerRequest* r) {
@@ -2063,12 +2595,14 @@ void setup() {
   SPIFFS.begin(true);
   loadPrefs();
   loadReps();
+  loadConvs();
   loadRetryPrefs();
   loadStore();
   loadKeys();
   loadLock();
 
   the_mesh.begin(SPIFFS, prefs);
+  the_mesh.dmApplyContacts();
   if (!prefs.name[0]) {   // first boot: default name from the generated id
     snprintf(prefs.name, sizeof(prefs.name), "Web-%02x%02x", the_mesh.myPubKey()[0], the_mesh.myPubKey()[1]);
     savePrefs(prefs);
@@ -2133,6 +2667,63 @@ void loop() {
     }
     pending_send = false;
   }
+  // private conversations from the web page
+  if (pending_conv) {
+    bool changed = false;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (pc_op == 1) {
+      int slot = -1, free_slot = -1;
+      for (int i = 0; i < CONV_MAX; i++) {
+        if (!convs[i].used) { if (free_slot < 0) free_slot = i; continue; }
+        if (pc_has_key ? (convs[i].has_key && memcmp(convs[i].key, pc_key, 32) == 0)
+                       : (!convs[i].has_key && strcasecmp(convs[i].name, pc_name) == 0)) { slot = i; break; }
+        // a key for a person who was waiting under that name: the waiting entry becomes the real one
+        if (pc_has_key && !convs[i].has_key && strcasecmp(convs[i].name, pc_name) == 0) { slot = i; break; }
+      }
+      if (slot < 0) slot = free_slot;
+      if (slot >= 0) {
+        conv_path[slot].ok = 0;
+        convs[slot].used = 1;
+        memset(convs[slot].name, 0, sizeof(convs[slot].name));
+        strncpy(convs[slot].name, pc_name, sizeof(convs[slot].name) - 1);
+        if (pc_has_key) { convs[slot].has_key = 1; memcpy(convs[slot].key, pc_key, 32); }
+        else if (!convs[slot].has_key) { convs[slot].has_key = 0; memset(convs[slot].key, 0, 32); }
+        changed = true;
+      }
+    } else if (pc_op == 2) {
+      for (int i = 0; i < CONV_MAX; i++) {
+        if (!convs[i].used) continue;
+        bool hit = pc_has_key ? (convs[i].has_key && memcmp(convs[i].key, pc_key, 4) == 0)
+                              : (!convs[i].has_key && strcasecmp(convs[i].name, pc_name) == 0);
+        if (!hit) continue;
+        if (convs[i].has_key) { uint8_t kk[32]; memcpy(kk, convs[i].key, 32); xSemaphoreGive(mtx); the_mesh.dmForget(kk); xSemaphoreTake(mtx, portMAX_DELAY); }
+        memset(&convs[i], 0, sizeof(convs[i]));   // the key is gone from the node too
+        conv_path[i].ok = 0;                      // and so is its route
+        changed = true;
+        break;
+      }
+    }
+    pending_conv = false;
+    xSemaphoreGive(mtx);
+    if (changed) {
+      saveConvs();
+      the_mesh.dmApplyContacts();
+      the_mesh.refreshChannels();   // new tags are kept, messages of a removed conversation are dropped
+    }
+  }
+
+  if (pending_dm) {
+    if (!ntp_ok && pd_time > 1700000000) rtc_clock.setCurrentTime(pd_time);
+    the_mesh.dmSend(pd_key, pd_text, rtc_clock.getCurrentTime());
+    pending_dm = false;
+  }
+  if (pending_adv) {
+    the_mesh.sendAdvert();
+    pending_adv = false;
+  }
+  the_mesh.dmTick();
+  if (convs_dirty) { convs_dirty = false; saveConvs(); }
+
   retryTick();
 
   if (pending_tx != -100) {

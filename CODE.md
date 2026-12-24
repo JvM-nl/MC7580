@@ -1,0 +1,405 @@
+# MC7580: de code uitgelegd
+
+Dit document legt uit **wat** de code doet, **hoe** het in elkaar zit en **waarom** het zo is gebouwd. Het is bedoeld voor wie de code wil lezen, aanpassen of uitbreiden. Wil je alleen weten hoe je de node gebruikt of flasht? Zie de [README](README.md) en [TECHNISCH.md](TECHNISCH.md).
+
+Regelnummers wisselen per versie. Daarom noem ik functies en constanten bij hun naam: zoek ze met je editor.
+
+- [De grote lijn](#de-grote-lijn)
+- [Bestanden en mappen](#bestanden-en-mappen)
+- [Hoe de firmware draait: threads en overdracht](#hoe-de-firmware-draait-threads-en-overdracht)
+- [Firmware, onderdeel voor onderdeel](#firmware-onderdeel-voor-onderdeel)
+- [De reis van een bericht](#de-reis-van-een-bericht)
+- [Opslag: wat staat waar](#opslag-wat-staat-waar)
+- [De HTTP-routes](#de-http-routes)
+- [De webpagina](#de-webpagina)
+- [Ontwerpkeuzes: het waarom op een rij](#ontwerpkeuzes-het-waarom-op-een-rij)
+- [Zo breid je iets uit](#zo-breid-je-iets-uit)
+- [Valkuilen](#valkuilen)
+
+## De grote lijn
+
+MC7580 is één programma op één chip (ESP32-S3 op een Heltec V3) dat drie dingen tegelijk doet:
+
+1. **Radio.** Het praat via LoRa met het MeshCore-netwerk: groepsberichten, privéberichten en adverts ontvangen en versturen.
+2. **Webserver.** Het serveert één webpagina en een reeks kleine JSON-routes (`/api/...`) via wifi.
+3. **Geheugenbeheer.** Het houdt berichten bij in het werkgeheugen en instellingen, sleutels en gesprekken in flash.
+
+```
+  telefoon / laptop                     de node (ESP32-S3)                         de lucht
+ ┌──────────────────┐   wifi/HTTP   ┌──────────────────────────┐   LoRa    ┌──────────────┐
+ │ webpagina        │◄─────────────►│ webserver (eigen taak)   │           │ andere nodes │
+ │ (web_page.h)     │  JSON-routes  │   │ zet "pending_*"      │           │ en repeaters │
+ │ localStorage:    │               │   ▼                      │           └──────▲───────┘
+ │ geschiedenis,    │               │ loop(): the_mesh.loop()  │◄───────────────┘
+ │ lijsten, gelezen │               │ stuurt/ontvangt radio    │
+ └──────────────────┘               │ RAM: berichten  Flash: instellingen, sleutels, gesprekken
+                                    └──────────────────────────┘
+```
+
+De node is bewust **dom en zuinig**: hij bewaart zo weinig mogelijk en de telefoon doet het onthouden. Dat past bij een chip met weinig geheugen, en het houdt je gegevens op je eigen apparaat.
+
+## Bestanden en mappen
+
+| Pad | Wat |
+|---|---|
+| `app/main.cpp` | Alle firmware van MC7580: configuratie, opslag, de mesh-klasse, de webroutes, het display, de lock, `setup()` en `loop()` |
+| `app/web_page.h` | De hele webpagina (HTML, CSS en JavaScript) als één C++ raw string `WEB_PAGE` |
+| `app/icon.h` | Het logo (180×180 PNG) als bytes, voor het beginscherm van de telefoon |
+| `src/` | De MeshCore-kern (`Mesh`, `Dispatcher`, `Packet`, `Identity`) en `src/helpers/` (onder meer `BaseChatMesh`, de radio-aansturing, `IdentityStore`) |
+| `variants/heltec_v3/` | Pinnen en radio-instellingen van de Heltec V3 (`target.h`) |
+| `lib/ed25519/` | Cryptografie voor sleutels en handtekeningen |
+| `arch/esp32/` | Eigen kopie van AsyncElegantOTA (updaten via `/update`) |
+| `platformio.ini` | Bouwinstellingen: board, radiopinnen, `-D`-vlaggen, bibliotheken |
+| `scripts/progname.py` | Zet de bestandsnaam `MC7580` en voegt de git-commit en bouwtijd toe als `GIT_COMMIT` en `BUILD_EPOCH` |
+| `scripts/merge-bin.py` | Maakt `MC7580-merged.bin` (bootloader + partities + app in één bestand voor adres `0x0`) |
+| `.github/workflows/build.yml` | Bouwt met PlatformIO op GitHub en maakt bij een tag een release |
+| `README.md`, `TECHNISCH.md`, `CODE.md`, `docs/` | Documentatie en voorbeeldschermen |
+
+De build pakt van `app/` alleen `main.cpp` (zie `build_src_filter` in `platformio.ini`); `web_page.h` en `icon.h` komen mee via `#include`.
+
+**Waarom één bestand voor de pagina?** De pagina staat in het programma zelf en wordt direct uit het flashgeheugen verstuurd. Geen bestandssysteem, geen losse bestanden die uit de pas kunnen lopen, en geen enkel verzoek naar internet.
+
+## Hoe de firmware draait: threads en overdracht
+
+Dit is het belangrijkste om te begrijpen voordat je iets wijzigt.
+
+Er lopen **twee soorten taken**:
+
+- **`loop()`**: de hoofdtaak. Hij draait `the_mesh.loop()` (radio ontvangen en verzenden), de klok, de CPU-meting, het display en alle "klusjes" hieronder.
+- **De webserver** (ESPAsyncWebServer) draait in een eigen taak. Alle route-handlers lopen **na elkaar in die ene taak**, nooit tegelijk met elkaar. Wel lopen ze tegelijk met `loop()`.
+
+### Regel 1: een webroute raakt de mesh niet aan
+
+De mesh-code (`BaseChatMesh`, de contactenlijst, de radio) is niet thread-safe. Daarom doet een route die iets moet laten gebeuren **niets zelf**: hij controleert de invoer, zet de gegevens in een `pending_*`-variabele, zet de vlag aan en antwoordt. `loop()` ziet de vlag, voert het uit en zet de vlag uit.
+
+| Vlag | Gezet door | Uitgevoerd in `loop()` |
+|---|---|---|
+| `pending_send` + `pending_text` | `/api/send` | groepsbericht versturen, bericht toevoegen, auto-herhaling klaarzetten |
+| `pending_conv` + `pc_op/pc_name/pc_key` | `/api/conv` | gesprek toevoegen (`op=1`) of verwijderen (`op=2`) |
+| `pending_dm` + `pd_key/pd_text` | `/api/dm` | privébericht versturen (`dmSend`) |
+| `pending_adv` | `/api/advert` | eigen advert versturen |
+| `pending_switch` + `sw_*` | `/api/switch` | groep of regio wisselen (`applyChannel`) |
+| `pending_store` + `store_pending` | `/api/store` | favoriete groepen op de achtergrond beluisteren |
+| `pending_key` + `pk_*` | `/api/key` | privésleutel van een groep opslaan of wissen |
+| `pending_idimport` + `pending_prv` | `/api/id/import` | identiteit importeren, daarna herstarten |
+| `pending_save` + `pending_prefs` | `/api/settings` | instellingen opslaan, daarna herstarten |
+| `pending_tx` | console (`set tx`) | zendvermogen instellen (de radio wordt alleen vanuit `loop()` aangeraakt) |
+| `restart_at` | `/api/settings`, `/api/id/import` | herstart na 1,5 seconde, zodat het antwoord de telefoon nog bereikt |
+
+Zolang een vlag nog openstaat, antwoordt een route met **429 "even wachten"** (bijvoorbeeld `/api/conv` en `/api/advert`). Zo kan een dubbele tik niets overschrijven.
+
+### Regel 2: gedeelde tabellen zitten achter de mutex `mtx`
+
+Berichten (`msgs`), gesprekken (`convs`), gehoorde adverts (`heard`), repeaternamen (`reps`), de kijklijsten (`wch`, `wrg`) en de sleutels (`key_*`) worden door beide taken gelezen en geschreven. Wie erbij wil, doet eerst `xSemaphoreTake(mtx, portMAX_DELAY)` en daarna `xSemaphoreGive(mtx)`.
+
+Twee afspraken die fouten voorkomen:
+- Houd de mutex **kort**. Een route die berichten opsomt, schrijft in een stroom (`AsyncResponseStream`) en laat de mutex los zodra de lijst klaar is.
+- Roep nooit iets van de mesh aan terwijl je de mutex vasthoudt als dat zelf ook de mutex neemt. Kijk naar `loop()` bij `pc_op == 2`: daar wordt de mutex even losgelaten vóór `the_mesh.dmForget(...)`.
+
+### Regel 3: flash schrijven gebeurt in `loop()`, niet in de handler, en niet te vaak
+
+Flash slijt en schrijven blokkeert. Daarom zetten handlers alleen een vlag (`reps_dirty`, `convs_dirty`) en schrijft `loop()` later. Repeaternamen worden hooguit **één keer per minuut** weggeschreven.
+
+### Regel 4: de route wordt gekopieerd, niet gedeeld
+
+De contactenlijst hoort bij de mesh-taak. Voor de pagina kopieert `dmTick()` één keer per seconde de geleerde route van elk gesprek naar `conv_path[]` (onder de mutex). `/api/convs` leest die kopie, en komt dus nooit in de contactenlijst zelf.
+
+## Firmware, onderdeel voor onderdeel
+
+### Configuratie en voorkeuren (`WebPrefs`)
+`WebPrefs` bevat wifi, naam, groep, regio (scope) en de radio-instellingen. Ze staan in `/webchat_prefs` op de flash. `PREFS_MAGIC` beschermt tegen oude of kapotte bestanden: klopt het getal niet, dan worden de standaardwaarden gebruikt (`setDefaults`). De standaarden komen uit `-D`-vlaggen in `platformio.ini` (frequentie 869,618 MHz, bandbreedte 62,5 kHz, SF7, groep `public`, regio `nl`).
+
+`normName()` maakt van wat iemand typt een geldige groepsnaam: kleine letters, geen spaties, met of zonder `#`.
+
+### Het berichtenarchief (`ChatMsg`, `msgs[200]`)
+Alle berichten, van alle groepen en gesprekken, delen **één vaste pool** van `MAX_MSGS` (200) plekken. Geen `malloc`, dus geen geheugenversnippering.
+
+Elk bericht heeft een **tag** (`ch`): de eerste twee bytes van de sleutel van de groep. Voor een gesprek is dat de tag van `"@" + 8 hexcijfers van de sleutel` (`dmTag`). Zo hoort een bericht bij één lijst zonder dat de naam in elk bericht staat.
+
+Is de pool vol, dan gaat het **oudste bericht van de minst belangrijke soort** (`allocSlot`):
+1. gewone groepen (klasse 0),
+2. favoriete groepen (klasse 1),
+3. privéberichten (klasse 2).
+
+Binnen één klasse gaat het oudste van **alle** groepen weg, zodat een rustige groep zijn geschiedenis houdt terwijl een drukke groep zichzelf versleten. `refreshChannels()` vult de tabel `cls_tag/cls_val` en roept `purgeExcept()` aan, dat berichten van groepen die je niet meer volgt meteen weggooit.
+
+`rgIndex()` bewaart per bericht de naam van de regio waarin het is ontvangen of verstuurd (tabel van 8 namen). Is de tabel vol, dan krijgen berichten van de verdrongen naam "onbekende regio", zodat er nooit een verkeerde naam staat.
+
+### Bezorgstatus en echo's
+Een eigen bericht heeft `state`: 0 in de wachtrij, 1 verzonden, 2 teruggehoord via een repeater (of bij een privébericht: bevestigd). `echoes[]` bewaart tot vier gehoorde kopieën van de laatste acht eigen berichten, met hun pad en SNR, voor het detailscherm.
+
+### Auto-herhalen (`RetrySlot`, `retryTick`)
+Hoort niemand je bericht terug via een repeater, dan verstuurt de node het opnieuw: maximaal `RETRY_MAX` (3) keer, met `RETRY_SECS` (5) seconden wachten ná elke echte verzending. Het opnieuw versturen krijgt een nieuwe tijdstempel en dus een nieuwe pakket-hash; anders zouden repeaters het als dubbel weggooien. Aan of uit via `retry_prefs.on` (standaard uit; schakelaar in de instellingen).
+
+### Repeaternamen (`reps[48]`)
+Elke advert van een repeater levert een naam bij een korte sleutel (4 bytes). Het pad van een bericht bestaat uit zulke hashes, en zo kan de pagina "Utrecht-Noord" tonen in plaats van `a1b2`. Staat in flash (`/repnames`).
+
+### Groepssleutels (`channelKey`)
+- `public` heeft een vaste, bekende sleutel (`PUBLIC_PSK`).
+- Een groep met een **eigen sleutel** (privé) zoekt die in `key_name/key_val` (flash, `/keys.txt`).
+- Elke andere naam krijgt als sleutel de SHA-256 van de naam, zoals bij MeshCore-hashtagkanalen. Daarom kan iedereen die de naam kent meelezen.
+
+### Groepen op de achtergrond beluisteren (`store_*`, `refreshChannels`)
+De mesh heeft `MAX_GROUP_CHANNELS` plekken. Plek 0 is de groep waarop je verstuurt; de rest vult `refreshChannels()` met je favorieten (`store_names`, door de pagina aangeleverd). Ontvangst en ontsleuteling gebeuren zo voor meerdere groepen tegelijk, en daarom kan de lijst ongelezen tellers tonen.
+
+### Kijklijsten en "gehoord"-tellers (`Watch`, `watchRx`)
+Een node kan een groep waarvan hij de sleutel niet kent niet lezen, maar wel **herkennen**: een groepspakket begint met een hash van één byte van de sleutel. `wch[]` telt per bekende naam hoeveel pakketten daarbij passen; `w_other_ch` telt de rest. Bij regio's werkt het met de transportcode (zie hieronder) in `wrg[]`. De pagina vraagt dit op via `/api/seen` en toont "n berichten gehoord", ook voor groepen die je niet volgt. Het is **tellen, niet meelezen**.
+
+### De RX-log (`rxlog[40]`)
+Een ringbuffer met de laatste 40 ontvangen pakketten en hun koptekst-details (type, route, pad, SNR). Dit voedt het tabblad RX-log in de console. `rx_seq` telt door; record `n` staat in slot `(n-1) % RX_N`, zodat de pagina precies kan vragen "alles na nummer x".
+
+### Kanaalbelasting (`air_ms`, `airAdd`)
+Elk ontvangen pakket telt zijn geschatte zendtijd (airtime) op in een emmer per seconde, over de laatste minuut. `airLoadTenths()` maakt daar een percentage van, dat de pagina als dun lijntje onder de statusbalk toont.
+
+### De mesh-klasse `MyMesh` (de kern)
+`MyMesh` erft van `BaseChatMesh` (MeshCore) en past gedrag aan met overschreven methoden:
+
+| Methode | Wat en waarom |
+|---|---|
+| `allowPacketForward` → `false` | De node **herhaalt nooit** pakketten van anderen. Hij is een gebruiker, geen repeater |
+| `getAirtimeBudgetFactor`, `calcRxDelay` | Geen zendbudget en geen wachttijd, omdat de node toch niet doorstuurt |
+| `isAutoAddEnabled` → `false` | Geen automatische contactenlijst; gesprekken beheer je zelf |
+| `onDiscoveredContact` | Elke advert komt hier langs: tellen (`adv_all/adv_chat/adv_rep`), repeaternamen onthouden, in `heard[]` zetten, en `dmCatch()` aanroepen voor mensen |
+| `onChannelMessageRecv` | Een groepsbericht: de regio bepalen (eigen scope of een naam uit de kijklijst) en met `addMsg` opslaan |
+| `onMessageRecv` | Een privébericht (alleen mensen met sleutel zijn te ontsleutelen). Dubbele kopieën worden weggefilterd met `dm_seen[]` (zelfde afzender, tijdstempel en tekst-hash) |
+| `processAck` | Een bevestiging van de ander: `dm_out[]` doorzoeken, bericht op "aangekomen" zetten |
+| `logTx` | Een pakket heeft de radio echt verlaten: status "verzonden" en de wachttijd voor auto-herhalen start |
+| `logRxRaw` | Eerste, ruwe ontvangst: signaalsterkte en airtime bijwerken |
+| `logRx` | Elk ontvangen pakket, vóór het filteren op dubbelen: komt het eigen bericht terug, dan heeft een repeater het doorgestuurd (status "teruggehoord"); anders de kijklijsten bijwerken |
+| `sendFloodScoped` / `floodOut` | **Alles** wat de node uitzendt gaat als flood met 2-byte padhashes, en met de transportcode van de gekozen regio als er een is |
+| `getCADEnabled` | "Luisteren voor zenden" aan of uit (console: `set cad on`) |
+
+**Pakketten volgen (`tracks[16]`, `findTrack`).** Na het versturen onthoudt `trackLast()` de hash van het pakket bij het bericht-id. Zo herkent `logTx` wanneer het pakket de lucht in gaat en `logRx` wanneer een repeater het terugstuurt.
+
+**Regio's (scope).** Een regio is een transportcode die uit de naam wordt afgeleid: de sleutel is de eerste 16 bytes van SHA-256 van `"#" + naam`. Repeaters (MeshCore 1.10 en hoger) laten een pakket met een regiocode alleen door als ze die regio kennen. De node zet de code op elk uitgaand flood-pakket (`applyChannel`, `floodOut`).
+
+### Privéberichten (`Conv`, `dm*`)
+Hier zit het meeste werk. De gedachte: een privébericht heeft de **publieke sleutel** van de ander nodig, en die zit alleen in diens advert.
+
+- `convs[6]` (`CONV_MAX`): naam en sleutel van de mensen met wie je een gesprek hebt, in flash (`/convs`). Een gesprek zonder sleutel (`has_key = 0`) wacht op een advert.
+- `heard[64]` (`HEARD_MAX`): alle adverts die de node hoort (mensen, repeaters, kamers, sensoren), alleen in RAM. Zit de lijst vol, dan verdwijnt eerst de oudste **repeater**, zodat mensen het langst blijven.
+- `dmCatch()`: komt er een advert van een mens binnen waarvan de naam overeenkomt met een wachtend gesprek, dan neemt de node de sleutel over en bewaart die.
+- `dmApplyContacts()`: zet de mensen uit `convs[]` als contact in de mesh (zonder bekende route: `OUT_PATH_UNKNOWN`). Wordt na elke wijziging aangeroepen.
+- `dmSend()`: versturen via `sendMessage`. De mesh kiest zelf: heeft hij een geleerde route, dan gaat het bericht direct, anders als flood. Het bericht komt meteen in het archief als "verzonden".
+- `dmTick()` (elke `loop()`): komt er binnen de verwachte tijd (+1 seconde) geen bevestiging, dan volgt een nieuwe poging. In totaal **drie pogingen**; de derde gaat altijd als flood, omdat de oude route verouderd kan zijn. Daarna staat het bericht als mislukt. De pagina toont een knop "Opnieuw".
+- `dm_out[4]` (`DM_OUT_MAX`): de berichten die op een bevestiging wachten. Zijn alle plekken bezet, dan geeft de oudste het op.
+- `sendAdvert()`: eigen advert als flood (met de gekozen regio). Er zit **geen locatie** in, alleen naam en publieke sleutel.
+
+Berichten van privégesprekken staan alleen in RAM op de node. De telefoon houdt ze bij (de nieuwste 120 per gesprek).
+
+### Netwerk, klok en display
+- `startWifi()`: probeert je wifi (20 seconden). Lukt dat niet, dan start de node de open toegangspunt `MC7580-Setup` voor de eerste instelling. Staat er een wifi-naam in en is er 5 minuten niemand op de setuppagina geweest, dan herstart de node om opnieuw te proberen (bijvoorbeeld na een stroomuitval waarbij de router nog opstart).
+- `WiFi.setSleep(false)`: geen wifi-slaapstand, zodat de pagina direct antwoordt.
+- De klok komt van NTP (`ntppool1.time.nl`, enz.) en wordt elke 5 minuten bijgewerkt. Is er geen internet, dan zet de pagina de klok via de tijd van de telefoon (`pending_browser_time`).
+- OLED (128×64): toont de eerste 30 seconden de naam, het wifi-netwerk en het IP-adres. De PRG-knop wekt hem weer. Alleen opnieuw tekenen als er iets verandert (`oled_key`), om flikkeren en I²C-verkeer te sparen.
+
+### Beveiliging van de webkant
+- **`crossSite()` / `denyCross()`**: een pagina op internet zou je browser kunnen laten sturen naar `http://mc7580.local`. Verzoeken die van een andere site komen (`Sec-Fetch-Site`), met een vreemde `Origin`, of met een hostnaam die niet de node zelf is (tegen DNS-rebinding), worden geweigerd. Geldig zijn een IP-adres, `mc7580.local` of een naam zonder punt. Voor de schrijfroutes staat dit altijd aan. De leesroutes met berichten en gesprekken (`/api/messages`, `/api/msg`, `/api/convs`, `/api/adverts`) gaan door `denyRead()`, dat de controle alleen toepast als je `set crosssite on` in de console hebt gezet (`cross_read`, standaard uit, bewaard als derde byte van `/radiox`). Dat is een keuze omdat een hostnaam met een punt dan ook het lezen blokkeert; een IP-adres en `mc7580.local` werken altijd.
+- **De lock** (`lock_on`, `isLocked`, `denyLocked`): vergrendeld laat de node alleen nog lezen, versturen en wisselen tussen bekende groepen en regio's toe. Het wachtwoord staat alleen als hash (SHA-256 met een voorvoegsel) in `/lock`. Een foute poging vertraagt 3 seconden (`lock_cool`). Ontgrendeld blijft 10 minuten geldig en wordt bij gebruik verlengd. Uitleg voor gebruikers staat in [TECHNISCH.md](TECHNISCH.md#toegang-en-vergrendelen).
+- **`heapLow()`**: zakt het vrije geheugen onder de 30 kB, dan weigeren de grotere routes met 503 in plaats van de node te laten vastlopen.
+- **Sleutels verlaten de node niet ongevraagd**: `/api/state` toont alleen de *namen* van privégroepen. Een groepssleutel opvragen (`/api/keyget`) of je identiteit exporteren (`/api/id/export`) zijn aparte POST-routes die achter de lock zitten.
+
+### CPU-meting (`cpuTick`)
+De ESP32-S3 heeft twee kernen. Een **idle-hook** telt hoe vaak de idle-taak draait; hoe minder, hoe drukker de kern. Een hook die "blijf draaien" vraagt houdt de kern wakker, dus dat staat maar 0,1 seconde per seconde aan. Het 100%-referentiepunt wordt bij het opstarten gemeten en groeit mee met de hoogste idle-snelheid van de laatste vijf minuten, zodat een te lage start zichzelf corrigeert. De gemiddelden over 1, 5 en 15 minuten werken als de load averages op Linux. Dit bepaalt hoe vol de CPU-balkjes in de instellingen zijn.
+
+### De console (`runCmd`)
+De opdrachten (`help`, `advert`, `get`/`set`, `version`, `uptime`, `heap`, `flash`, `cpu`, `wifi`, `radio`, `msgs`, `status`, `reboot`, `lock`/`unlock`, `get`/`set crosssite`) zijn gewone tekstvergelijkingen. Wijzigende opdrachten (`set`, `reboot`) werken niet als de node vergrendeld is. De uitvoer komt in een ringbuffer (`LogPrint`, 6 kB) die tegelijk naar de seriële poort gaat; de pagina leest hem af via `/api/log?pos=`.
+
+### `setup()` en `loop()` in volgorde
+`setup()`: idle-hooks en CPU-ijking, mutex aanmaken, bord en radio starten, SPIFFS koppelen, alles inlezen (`loadPrefs`, `loadReps`, `loadConvs`, `loadRetryPrefs`, `loadStore`, `loadKeys`, `loadLock`), de mesh starten en gesprekken als contacten zetten, radio-instellingen toepassen, kijklijsten vullen, display en wifi starten, routes aanmelden.
+
+`loop()` per ronde, in deze volgorde: mesh en klok, CPU en display, statusregel (elke 10 seconden), repeaternamen wegschrijven, daarna de **pending-klusjes** (versturen, gesprekken, privébericht, advert), `dmTick()`, opslaan van gesprekken, `retryTick()`, zendvermogen, groep/regio wisselen, favorieten, privésleutels, identiteit importeren, instellingen opslaan, eventueel herstarten, wifi-herstel en NTP. De `delay(1)` aan het begin geeft de wifi-taken en de idle-taak lucht; een LoRa-pakket duurt toch tientallen milliseconden.
+
+## De reis van een bericht
+
+### Een groepsbericht versturen
+1. Je tikt op verstuur. De pagina doet `POST /api/send` met de tekst en haar eigen tijd.
+2. De route controleert de lengte en zet `pending_send`. (De tijd van de telefoon wordt alleen gebruikt als er geen NTP-klok is.)
+3. `loop()` roept `the_mesh.sendText()` aan: de tekst wordt ingepakt met je naam (`naam: tekst`), versleuteld met de groepssleutel en als flood (met regiocode) in de wachtrij gezet.
+4. Het bericht komt als `kind 1` (eigen bericht) in het archief. `trackLast()` koppelt de pakket-hash eraan en `retryAdd()` zet de auto-herhaling klaar.
+5. `logTx` zet de status op **verzonden** (✓). Hoort de node het pakket daarna terug van een repeater, dan zet `logRx` het op **gehoord via repeater** en telt de echo's.
+6. De pagina haalt dit binnen bij de volgende poll (`upd` in `/api/messages`).
+
+### Een groepsbericht ontvangen
+Radio → `logRxRaw` (signaal) → `logRx` (RX-log, kijklijsten) → de mesh ontsleutelt met de bekende groepssleutels → `onChannelMessageRecv` → `addMsg` (met regio en pad) → de pagina haalt het binnen bij de volgende poll.
+
+### Een privébericht
+1. Beide kanten hebben elkaars advert nodig. Bij "Nieuw bericht" kies je iemand uit de gehoorde adverts ("Chat"), of je typt een naam ("Vang advert") en de node wacht tot die advert binnenkomt (`dmCatch`).
+2. De pagina stuurt ook je eigen advert, hooguit één keer per minuut, zodat de ander jou ook kan vinden.
+3. Versturen: `POST /api/dm` → `pending_dm` → `dmSend` → `sendMessage`.
+4. De ander stuurt een bevestiging. `processAck` zet het bericht op **aangekomen** (✓✓). Zonder bevestiging volgen `dmTick`-pogingen, de laatste als flood.
+
+## Opslag: wat staat waar
+
+| Gegeven | Plek | Bestand of sleutel | Overleeft herstart? |
+|---|---|---|---|
+| Instellingen (wifi, naam, groep, regio, radio) | Node, flash | `/webchat_prefs` | ja |
+| Identiteit (privésleutel) | Node, flash | `/identity` | ja |
+| Gesprekken (naam + publieke sleutel, max 6) | Node, flash | `/convs` | ja |
+| Repeaternamen (max 48) | Node, flash | `/repnames` | ja |
+| Privésleutels van groepen (max 8) | Node, flash | `/keys.txt` | ja |
+| Favoriete groepen die meeluisteren | Node, flash | `/storech` | ja |
+| Vergrendeling (alleen een hash) | Node, flash | `/lock` | ja |
+| Auto-herhalen aan/uit | Node, flash | `/retry` | ja |
+| Radio-extra's (zendvermogen, CAD, `crosssite`) | Node, flash | `/radiox` (3 bytes) | ja |
+| Favorieten (groepen en regio's) | Node, flash | `/favs.json` | ja |
+| Berichten (max 200) | Node, RAM | `msgs[]` | **nee** |
+| Gehoorde adverts (max 64) | Node, RAM | `heard[]` | **nee** |
+| Gelezen-markering, favorieten, aliassen, geschiedenis | Telefoon | `localStorage` | ja, in die browser |
+
+**localStorage-sleutels op de telefoon**
+
+| Sleutel | Inhoud |
+|---|---|
+| `dwst.h.<groep>` | geschiedenis van een groep of gesprek: de nieuwste 120 berichten |
+| `dwst_rm` | waar je bent gebleven met lezen, per groep (tijd van het laatste gelezen bericht) |
+| `dwst_rd` | tellerstand per groep op het moment dat je keek, voor de "nieuw"-tellers |
+| `dwst_dmr` | idem voor privéberichten |
+| `dwst_favs` | kopie van de favorieten (groepen en regio's, wat je toevoegde en uitzette); de node bewaart ze ook in `/favs.json` |
+| `dwst_hd` | de lijst van namen die ooit zijn gehoord (hooguit 12 per soort; vol = de langst niet gehoorde gaat eruit). Staat alleen op de telefoon, nooit in het flashgeheugen van de node |
+| `dwst_names` | recente afzenders voor de `@`-suggesties |
+| `dwst_adv`, `dwst_advx`, `dwst_advz` | gehoorde adverts (max 200), wat je hebt verwijderd en wanneer je alles wiste |
+| `dwst_alias` | namen die je zelf aan mensen gaf |
+
+De voorvoegsels `dwst` stammen van de oude naam van het project. Ze zijn bewust niet veranderd, want anders zou iedereen bij een update zijn geschiedenis kwijtraken.
+
+## De HTTP-routes
+
+Alles wat de pagina nodig heeft. Alle POST-routes gaan door `denyCross`. Wat instellingen, sleutels of de firmware wijzigt (`retry`, `store`, `key`, `keyget`, `id/export`, `id/import`, `settings`, `conv`) gaat ook door `denyLocked`. Berichten lezen en versturen, adverts versturen, wisselen tussen bekende groepen en regio's (`switch`, `favs`) en de console (waarin de wijzigende opdrachten zelf op de lock letten) blijven open voor een vergrendelde node.
+
+| Route | Wat |
+|---|---|
+| `GET /` | De pagina. Met `ETag` (bouwdatum), zodat de browser hem bewaart en de node bij een gelijke versie met 304 antwoordt |
+| `GET /icon.png`, `/apple-touch-icon*.png`, `/favicon.ico` | Het logo |
+| `GET /ping` | Kleine test of de node bereikbaar is |
+| `GET /api/state` | Naam, groep, regio, radio, wifi, klok, belasting, versie, geheugen, CPU, namen van privégroepen |
+| `GET /api/messages?after=&ch=` | Berichten van één groep of gesprek na een id, **hooguit 50** per keer (`more` zegt of er meer is), plus statusupdates (`upd`) van de laatste 30 eigen berichten |
+| `GET /api/msg?i=` | Details van één bericht: pad, echo's, signaal |
+| `GET /api/seen` | Wat de node op de radio hoort: tellers per groep en regio |
+| `POST /api/watch` | De namen die de node moet herkennen |
+| `GET/POST /api/favs` | Favorieten bewaren op de node (`/favs.json`), zodat ze op elke telefoon staan |
+| `POST /api/store` | Welke groepen op de achtergrond meeluisteren |
+| `POST /api/switch` | Van groep of regio wisselen |
+| `POST /api/key`, `/api/keyget` | Privésleutel van een groep zetten of opvragen |
+| `GET /api/adverts` | De gehoorde adverts |
+| `GET /api/convs` | De gesprekken met teller, laatste bericht en route |
+| `POST /api/conv` | Gesprek toevoegen of verwijderen |
+| `POST /api/dm` | Privébericht versturen (ook voor de knop "Opnieuw": de pagina stuurt de tekst nog eens) |
+| `POST /api/advert` | Eigen advert versturen |
+| `POST /api/retry` | Auto-herhalen van groepsberichten aan of uit (`on=1`/`0`) |
+| `POST /api/send` | Groepsbericht versturen |
+| `POST /api/settings` | Instellingen opslaan en herstarten |
+| `POST /api/id/export`, `/api/id/import` | Back-up en herstel van de sleutel |
+| `GET /api/log?after=`, `GET /api/rx`, `POST /api/cmd` | De console: log, RX-log en opdrachten |
+| `GET /api` | Overzicht van de diagnose-routes. Staat **bewust als laatste**, anders vangt hij ook de routes eronder af |
+| `/update` | Firmware uploaden (AsyncElegantOTA), achter `otaGate`: alleen als de node niet vergrendeld is en het verzoek niet van een andere site komt |
+
+De nummering van berichten (`id`) loopt op tijdens een sessie en begint na een herstart opnieuw bij 1. De pagina onthoudt per groep het laatste id dat ze zag (`last`) en vraagt alleen wat daarna kwam.
+
+## De webpagina
+
+Alles in `app/web_page.h`: eerst `<style>`, dan de HTML, dan één groot `<script>`. Geen bibliotheken, geen build-stap, geen externe bestanden. Dat is ook de privacygarantie: er is niets om iets mee te laden.
+
+### Opbouw van het script
+Het script is geordend op onderwerp. Zoek op deze namen:
+
+| Onderwerp | Belangrijkste functies en variabelen |
+|---|---|
+| **Berichten tonen** | `add(m)` maakt een rij, `fill()` zet de tekst met links en @-vermeldingen, `stat()` toont ✓/✓✓/mislukt, `glide()`/`bottom()` scrollen, `prune()` houdt de DOM op hoogstens 250 rijen |
+| **Ophalen** | `poll()` (berichten), `state()` (status elke 5 s), `refreshSeen()` (elke 15 s), `tick()` zet het ritme |
+| **Geschiedenis op de telefoon** | `histGet`, `remember`, `renderArch`: elk gezien bericht wordt bewaard, zodat na een herstart van de node de oude berichten uit de telefoon komen |
+| **Gelezen en "NIEUW"** | `rm`, `readTick`, `markNew`, `nwUpdate`: de lijn "NIEUW" boven het eerste ongelezen bericht en de knop die ernaartoe springt |
+| **Groepenlijst** | `favs`, `cur`, `seen`, `buildInto`, `openDD`, `closeDD`, `doSwitch`, `toggleFav`, `forget` |
+| **Berichtenlijst** | `dm`, `buildDm`, `dmLoad`, `dmStart`, `dmCatch`, `openNew`, `dmDel`, `dmRetry`, `dmMark` |
+| **Adverts** | `adv`, `advSync`, `openAdv`, `advAutoSend` |
+| **Kop** | `chips()` (de twee capsules Groepen/Berichten of de naam van het gesprek), `unreadElsewhere()`, `groupsUnread()`, `dmUnreadTotal()` |
+| **Schermen over de pagina** | `openOv(titel, knoop, modus, thuis)`, `hideOv`, `ovBack` (waar je naar terugkeert) |
+| **Gebaren** | de IIFE bij "swipes": links op een bericht = antwoorden; rechts in een chat = naar de lijst; in de lijsten (telefoon) Groepen naar links = Berichten, Berichten naar rechts = Groepen. De eerste 24 px van het scherm blijven voor iOS |
+| **Toetsenbord** | `fit()` en `follow()` laten de pagina meegroeien met `visualViewport` |
+| **Console** | `conOpen`, `logPoll`, `rxPoll`, `cliAdd` |
+| **Sleutel** | `openIdentity` (back-up en herstel) |
+
+### Hoe de pagina met de node praat
+Een eenvoudig ritme van **pollen**: de pagina vraagt, de node antwoordt. Geen WebSockets, want die kosten op de node geheugen en een open verbinding per apparaat.
+
+- `poll()` elke 3 seconden; elke seconde in de minuut of halve minuut na het versturen of wisselen (`fast`), en elke 10 seconden als het tabblad verborgen is.
+- Eén `poll()` tegelijk: de vlag `polling` voorkomt dubbele vragen. Wisselt de gebruiker van groep terwijl een antwoord nog onderweg is, dan wordt dat antwoord weggegooid en meteen opnieuw gevraagd.
+- Een antwoord is hooguit 50 berichten; bij `more` vraagt de pagina na 40 ms opnieuw.
+- De pagina onthoudt het laatste id (`last`) en vraagt `?after=<last>`. Zo gaat er per poll bijna niets over de lijn.
+
+### Waarom de telefoon de geschiedenis bewaart
+De node houdt berichten alleen in RAM. De pagina bewaart elk bericht dat ze ziet in `localStorage` (de nieuwste 120 per groep of gesprek). Na een herstart van de node, of een nieuwe pagina, tonen we eerst die kopie (`renderArch`, rijen met `a:1`) en vervangen die door de echte berichten zodra ze binnenkomen. Het resultaat: geen leeg scherm, en toch geen berichten op de node.
+
+### Ongelezen-tellers
+Er zijn twee manieren, passend bij waar de gegevens vandaan komen:
+- **Groepen:** de node telt per naam hoeveel pakketten hij hoorde (`/api/seen`, veld `c`). De pagina onthoudt de teller van het moment dat je keek (`rd`) en toont het verschil (`fresh()`).
+- **Gesprekken:** de node telt de ontvangen berichten per gesprek (`ci` in `/api/convs`). De pagina onthoudt die stand per gesprek (`dmr`) en toont het verschil (`dmUn()`).
+
+De knop **Terug** (`#bk`) toont het totaal van alle groepen en gesprekken behalve het scherm waar je nu bent (`unreadElsewhere()`). Boven 99 staat `99+`; bij 0 verdwijnen de tellers.
+
+### Lijsten en de blad-stijl
+Op een telefoon is een lijst een **blad** (`#dd`, "sheet") dat van onderaf omhoog komt; op een brede schermen staat de lijst links en de chat rechts (`wide()`, media query vanaf 900 px). `ddType` zegt welke lijst open is: `ch` (groepen), `rg` (regio's) of `dm` (berichten). De lijst opent direct uit wat de pagina al weet en ververst daarna op de achtergrond; hij sorteert pas opnieuw als niemand eraan zit (`ddTouched`), anders springen rijen onder je vinger.
+
+`ddCurve()` zet de lijn onderaan het blad (alleen als er onder de lijst ruimte over is). Ze moet opnieuw gemeten worden na `display:block` (anders heeft het blad hoogte 0), bij wisselen van lijst en bij verandering van de schermhoogte (toetsenbord).
+
+### Schermen over de pagina (`openOv`)
+Instellingen, nieuw bericht, adverts, nieuwe groep en contactkaart zijn één mechanisme: een scherm over de pagina met titel en sluitknop. Een `history`-regel zorgt dat de veegbeweging "terug" van de telefoon het scherm sluit in plaats van de pagina te verlaten. `ovBack` onthoudt welke lijst open stond toen je op het tandwiel tikte, zodat je daar weer uitkomt. Sluit je Adverts met het kruisje, dan sluit alles ineens (een dubbele sprong terug).
+
+### Veilig tonen
+Tekst van anderen gaat nooit als HTML de pagina in. `mk()` maakt elementen met `textContent`, en links worden uit gewone tekst opgebouwd. Een bericht kan dus geen script of opmaak injecteren. Namen die in de URL of in `localStorage` terechtkomen worden opgeschoond (`cleanList`, `normN`).
+
+### Berichtlengte
+De limiet voor een groepsbericht is 150 bytes minus je naam (`LIM`, via `nameBytes`); een privébericht heeft geen naam voor de tekst en mag 150 bytes zijn (`setLim`). Het zijn **bytes, geen tekens**: een emoji telt voor 4. `chk()` telt met `TextEncoder`.
+
+### Donkere modus en vormgeving
+De kleuren staan als CSS-variabelen (`--acc`, `--gc`, `--sgb`, `--sgp`, `--sgt`, ...) met een lichte en een donkere set. De donkere modus wordt per browser onthouden. Het uiterlijk is bewust rustig: lichte vlakken, ronde hoeken, één accentkleur (paars) alleen voor tellers en lijnen.
+
+## Ontwerpkeuzes: het waarom op een rij
+
+| Keuze | Reden |
+|---|---|
+| De node herhaalt nooit pakketten | Hij is een gebruiker. Een repeater hoort op een hoge plek, en een extra herhaler in huis vervuilt de lucht |
+| Alles als flood met de gekozen regio | Een route leren kost verkeer; voor korte tekstberichten is flood met een regio eenvoudig en betrouwbaar. Eigen privéberichten gebruiken wel een geleerde route als die er is |
+| Routes niet in flash | Routes verouderen snel. Opnieuw leren is goedkoper dan een verkeerde route vertrouwen |
+| Berichten alleen in RAM | Flash slijt en berichten zijn vluchtig. De telefoon bewaart de kopie |
+| Privéberichten niet op de node bewaren | De node is gedeeld wifi-apparaat; de gesprekken horen op jouw telefoon |
+| Gesprekken in flash (naam + sleutel, max 6) | Zonder sleutel kan de node niets ontsleutelen, en de sleutel is niet geheim (het is een publieke sleutel) |
+| Pollen in plaats van WebSockets | Minder geheugen, eenvoudiger, werkt achter elke proxy en overleeft slaapstand van de telefoon |
+| Maximaal 50 berichten per antwoord | Een korte mutex-houdtijd en een klein antwoordbuffer |
+| Vaste pools (`msgs[200]`, `heard[64]`, ...) | Geen `malloc` in de hoofdroute, dus geen geheugenversnippering na dagen aan |
+| Eén mutex voor alles | Eenvoudig en genoeg: de kritieke stukken zijn kort |
+| Flash schrijven hooguit af en toe | Flashgeheugen slijt; `reps_dirty` en `convs_dirty` bundelen schrijfacties |
+| `pending_*` in plaats van direct aanroepen | De mesh is niet thread-safe; één thread raakt hem aan |
+| Geen locatie in adverts | Privacy: een advert noemt alleen naam en publieke sleutel |
+| Geen externe verbindingen op de pagina | Privacy en werkt zonder internet |
+| `dwst`-voorvoegsel in localStorage blijft | Anders raakt iedereen zijn geschiedenis kwijt bij een update |
+| Eén bestand voor de pagina | Eén bron, één versie, geen bestandssysteem nodig |
+| Geen vingerafdruk-controle bij nieuwe gesprekken | Eenvoud boven theorie; je koppelt op een bekende naam of advert. Wil je zekerheid, controleer de sleutel op de contactkaart |
+
+## Zo breid je iets uit
+
+### Een nieuwe API-route
+1. Voeg in `setupWeb()` een `server.on("/api/naam", HTTP_POST, ...)` toe, **boven** de `/api`-overzichtsroute.
+2. Begin met `if (denyCross(r)) return;` en (als het iets wijzigt) `if (denyLocked(r)) return;`.
+3. Controleer alle invoer (lengte, hex, tekens) vóór je iets opslaat.
+4. Raakt het de mesh of flash? Zet het in een `pending_*`-variabele en handel het af in `loop()`. Meld "429 even wachten" als er nog een klus openstaat.
+5. Bouw je een antwoord op uit gedeelde tabellen? Doe dat onder `mtx`, houd het kort en controleer `heapLow()` bij grote antwoorden.
+
+### Een nieuwe instelling
+Voeg een veld toe aan `WebPrefs`, verhoog `PREFS_MAGIC` (dan vallen oude bestanden terug op de standaard), vul `setDefaults`, neem het mee in `/api/settings` en in de pagina (formulier in de instellingen en lezen uit `/api/state`).
+
+### Iets nieuws op de pagina
+Zoek het onderwerp in de tabel hierboven en volg de bestaande patronen: bouw met `mk()`, houd tellers in `localStorage` achter een `try/catch`, en laat een lijst alleen opnieuw tekenen als er niemand aanraakt. Test altijd smal (telefoon) en breed (laptop), licht en donker.
+
+### Een nieuwe versie uitbrengen
+Zie [TECHNISCH.md](TECHNISCH.md#bouwen). Het versienummer staat in `FIRMWARE_VER_TEXT` (en wordt bij een release gezet door het publicatiescript). Het opnieuw bouwen op GitHub is de enige echte controle van de C++; op de pagina kun je lokaal testen.
+
+## Valkuilen
+
+- **Nooit** de mesh of de contactenlijst aanraken vanuit een webroute. Alleen via `pending_*`.
+- **Nooit** blokkeren in `loop()` (geen lange `delay`, geen wachten op het netwerk), want dan mist de radio pakketten.
+- De pagina staat in één raw string: de reeks `)rawliteral"` mag nergens in de pagina voorkomen, anders eindigt de string te vroeg.
+- Berichttekst is **bytes**, geen tekens; alles met een limiet moet bytes tellen en nooit midden in een UTF-8-teken afknippen (zie de voorbeeldtekst in `/api/convs`).
+- De route `/api` moet de **laatste** zijn.
+- `PREFS_MAGIC` verhogen wist de opgeslagen instellingen van iedereen. Doe dat alleen met een reden.
+- De mesh-bibliotheek in `src/` komt van MeshCore. Pas die alleen aan als het echt moet, en schrijf het dan op, zodat een volgende MeshCore-versie te vergelijken blijft.
