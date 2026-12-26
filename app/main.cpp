@@ -6,10 +6,13 @@
 #include <Mesh.h>
 #include <SPIFFS.h>
 #include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <ESPmDNS.h>
 #include <time.h>
 #include <strings.h>
 #include <esp_freertos_hooks.h>
+#include <esp_system.h>
 #include <ESPAsyncWebServer.h>
 #include <AsyncElegantOTA.h>
 
@@ -27,6 +30,7 @@
 
 #include "web_page.h"
 #include "icon.h"
+#include "update_page.h"
 
 /* ---- radio extras set from the console: TX power and channel activity detection (CAD, listen before talk) ---- */
 #define RADIOX_FILE "/radiox"
@@ -79,7 +83,7 @@ static float cpu_core[2] = {0, 0};        // percent busy per core, 1 minute ave
 
 /* ------------------------------ CONFIGURATION ------------------------------ */
 
-#define FIRMWARE_VER_TEXT "MC7580 v3.0"
+#define FIRMWARE_VER_TEXT "MC7580 v4.0"
 #ifndef GIT_COMMIT
   #define GIT_COMMIT "onbekend"      // set by scripts/progname.py
 #endif
@@ -112,6 +116,7 @@ static float cpu_core[2] = {0, 0};        // percent busy per core, 1 minute ave
 #define MAX_MSGS        200     // ring buffer in RAM
 #define PATH_HASH_BYTES 2       // 2-byte path hashes (max 32 hops)
 #define AP_SSID         "MC7580-Setup"
+#define FB_SSID         "MC7580"        // emergency network when the saved wifi is gone (only with a login password)
 #define PREFS_FILE      "/webchat_prefs"
 #define PREFS_MAGIC     0x57434832   // bump = stored settings reset to defaults
 
@@ -335,6 +340,15 @@ static uint8_t msgState(uint32_t id) {
   return st;
 }
 
+// a failed own message is tried again as the same bubble: back to "sent", no failure; gives its time stamp (0 = message not found)
+static uint32_t msgReset(uint32_t id) {
+  uint32_t ts = 0;
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  ChatMsg* m = slotOf(id);
+  if (m && m->kind == 1) { ts = m->ts; m->state = 1; m->retries = 0; m->fail = 0; }
+  xSemaphoreGive(mtx);
+  return ts;
+}
 static void msgRetryInfo(uint32_t id, uint8_t retries, uint8_t fail) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   ChatMsg* m = slotOf(id);
@@ -362,6 +376,28 @@ static void loadRetryPrefs() {
   if (f) {
     RetryPrefs tmp;
     if (f.read((uint8_t*)&tmp, sizeof(tmp)) == sizeof(tmp) && tmp.magic == 0x52) retry_prefs.on = tmp.on ? 1 : 0;
+    f.close();
+  }
+}
+
+/* ---- path hash size: bytes of each repeater that are written in a flood message (1 = 64 hops, 2 = 32 hops, 3 = 21 hops) ---- */
+#define HASH_FILE "/pathhash"
+static uint8_t path_hash_bytes = PATH_HASH_BYTES;   // default 2
+
+static void savePathHash() {
+  File f = SPIFFS.open(HASH_FILE, "w");
+  if (f) {
+    uint8_t b[2] = {0x48, path_hash_bytes};
+    f.write(b, sizeof(b));
+    f.close();
+  }
+}
+
+static void loadPathHash() {
+  File f = SPIFFS.open(HASH_FILE, "r");
+  if (f) {
+    uint8_t b[2];
+    if (f.read(b, sizeof(b)) == sizeof(b) && b[0] == 0x48 && b[1] >= 1 && b[1] <= 3) path_hash_bytes = b[1];
     f.close();
   }
 }
@@ -416,6 +452,92 @@ static void echoAdd(uint32_t id, const mesh::Packet* pkt) {
       memcpy(r.path, pkt->path, n);
       break;
     }
+  }
+  xSemaphoreGive(mtx);
+}
+
+// received messages: every copy of a chat packet we hear (the same message arrives via several repeaters), kept for the details screen.
+// Slots are tied to the packet hash; when the message is stored (addMsg) the slot gets its id. 12 slots, 4 copies each, in RAM.
+// Packets of channels we do not have are never linked: they only recycle unlinked slots, so the copies of the last ~11 shown messages stay.
+#define RXC_N 12
+struct RxCopySlot { uint8_t hash[MAX_HASH_SIZE]; uint32_t id; uint32_t seq; uint8_t n; EchoRec e[4]; };
+static RxCopySlot rxc[RXC_N];
+static uint32_t rxc_seq = 0;
+
+static void rxcAdd(const mesh::Packet* pkt) {
+  uint8_t pt = pkt->getPayloadType();
+  if (pt != PAYLOAD_TYPE_GRP_TXT && pt != PAYLOAD_TYPE_TXT_MSG) return;
+  uint8_t h[MAX_HASH_SIZE];
+  pkt->calculatePacketHash(h);
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  RxCopySlot* sl = NULL;
+  for (int i = 0; i < RXC_N; i++) {
+    if (rxc[i].n && memcmp(rxc[i].hash, h, MAX_HASH_SIZE) == 0) { sl = &rxc[i]; break; }
+  }
+  if (!sl) {   // a free slot, else the oldest unlinked one, else the oldest linked one
+    int v = -1;
+    for (int i = 0; i < RXC_N; i++) {
+      if (!rxc[i].n) { v = i; break; }
+      bool ul = rxc[i].id == 0;
+      if (v < 0) { v = i; continue; }
+      bool vl = rxc[v].id == 0;
+      if ((ul && !vl) || (ul == vl && rxc[i].seq < rxc[v].seq)) v = i;
+    }
+    sl = &rxc[v];
+    memset(sl, 0, sizeof(*sl));
+    sl->seq = ++rxc_seq;
+    memcpy(sl->hash, h, MAX_HASH_SIZE);
+  }
+  if (sl->n < 4) {
+    EchoRec& r = sl->e[sl->n++];
+    int n = pkt->getPathByteLen();
+    if (n > MAX_PATH_SIZE) n = MAX_PATH_SIZE;
+    r.plen = (uint8_t)pkt->path_len;
+    r.snr = pkt->_snr;
+    memcpy(r.path, pkt->path, n);
+  }
+  xSemaphoreGive(mtx);
+}
+
+// the message with this id was just stored: tie it to the copies we collected of its packet
+static void rxcLink(const mesh::Packet* pkt, uint32_t id) {
+  uint8_t h[MAX_HASH_SIZE];
+  pkt->calculatePacketHash(h);
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  for (int i = 0; i < RXC_N; i++) {
+    if (rxc[i].n && memcmp(rxc[i].hash, h, MAX_HASH_SIZE) == 0) { rxc[i].id = id; break; }
+  }
+  xSemaphoreGive(mtx);
+}
+
+// reception statistics per repeater = the last hop of a flooded packet (the one we hear directly).
+// heard: packets that came to us through it; echo: copies of our own messages it repeated. In RAM, restart at boot.
+#define HS_MAX 24
+struct HopStat { uint8_t sz; uint8_t h[3]; uint16_t heard; uint16_t echo; int8_t snr; };
+static HopStat hs_tab[HS_MAX];
+static uint16_t hs_direct = 0;      // flooded packets that came straight from the sender, no repeater in between
+
+static void hopStat(const mesh::Packet* p, bool own) {
+  if (p->isRouteDirect()) return;   // the path of a direct packet is the way still to go, not the way it came
+  int cnt = p->path_len & 63, sz = (p->path_len >> 6) + 1;
+  if (sz > 3 || cnt * sz > MAX_PATH_SIZE) return;
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  if (cnt == 0) {
+    if (!own && hs_direct < 65535) hs_direct++;
+  } else {
+    const uint8_t* h = p->path + (cnt - 1) * sz;
+    int at = -1, empty = -1, low = 0;
+    for (int i = 0; i < HS_MAX; i++) {
+      const HopStat& c = hs_tab[i];
+      if (c.sz == sz && memcmp(c.h, h, sz) == 0) { at = i; break; }
+      if (c.sz == 0) { if (empty < 0) empty = i; }
+      else if ((c.heard + c.echo) < (hs_tab[low].heard + hs_tab[low].echo) || hs_tab[low].sz == 0) low = i;
+    }
+    if (at < 0) at = empty >= 0 ? empty : low;   // a new repeater takes a free slot, or replaces the one we hardly hear
+    HopStat& e = hs_tab[at];
+    if (e.sz != sz || memcmp(e.h, h, sz) != 0) { memset(&e, 0, sizeof(e)); e.sz = sz; memcpy(e.h, h, sz); }
+    if (own) { if (e.echo < 65535) e.echo++; }
+    else { if (e.heard < 65535) e.heard++; e.snr = p->_snr; }
   }
   xSemaphoreGive(mtx);
 }
@@ -591,7 +713,7 @@ static volatile bool convs_dirty = false;
 
 #define DM_OUT_MAX 4
 #define HEARD_MAX  64
-struct Heard { uint8_t used; uint8_t hops; uint8_t type; uint8_t key[32]; char name[32]; uint32_t at; };
+struct Heard { uint8_t used; uint8_t hops; uint8_t type; uint8_t hasloc; uint8_t key[32]; char name[32]; uint32_t at; int32_t lat, lon; };   // lat/lon: micro-degrees from the advert, when the owner set a location
 static Heard heard[HEARD_MAX];
 static uint32_t adv_all = 0, adv_chat = 0, adv_rep = 0;   // adverts heard since boot: all types / people / repeaters (diagnosis)
 
@@ -606,6 +728,163 @@ static uint16_t dmTag(const uint8_t* key) {
   char id[9];
   dmId(key, id);
   return dmTagId(id);
+}
+
+/* ------------------------------ PUSH (ntfy) ------------------------------ */
+// Optional and empty by default: when you fill in a server and a topic, the node tells your phone through an ntfy server that a message
+// arrived. Only a short text leaves the node ("Je bent genoemd in #naam", "Nieuw privébericht"), never the message, the sender or a name of a person.
+// Settings in /ntfy (on, server, topic); per chat the mode in /ntfyg: "0 name" = off, "1 name" = every message (private chats), "2 name" = only when @[our name] is in it (groups: a group not listed = mentions only, a private chat not listed = off)
+// (a group: the group name; a private chat: "@" + 8 hex characters). The sending runs in a short-lived task, so nothing waits for the network.
+#define PUSH_FILE  "/ntfy"
+#define PUSHG_FILE "/ntfyg"
+static bool push_on = false;
+static char push_srv[64], push_top[40];
+struct PushJob { char txt[72]; };
+static PushJob push_q[4];
+static uint8_t push_qn = 0;
+static bool push_busy = false;
+static char push_res[24];   // outcome of the last send: "" = not known yet, "ok", "geen verbinding", "fout <code>"
+static portMUX_TYPE push_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void pushLoad() {
+  push_on = false;
+  push_srv[0] = 0;
+  push_top[0] = 0;
+  File f = SPIFFS.open(PUSH_FILE, "r");
+  if (!f) return;
+  String a = f.readStringUntil('\n'), sv = f.readStringUntil('\n'), tp = f.readStringUntil('\n');
+  f.close();
+  a.trim(); sv.trim(); tp.trim();
+  if (sv.length() < sizeof(push_srv)) strcpy(push_srv, sv.c_str());
+  if (tp.length() < sizeof(push_top)) strcpy(push_top, tp.c_str());
+  push_on = a == "1" && push_srv[0] && push_top[0];
+}
+static bool pushSave(bool on, String sv, String tp) {
+  sv.trim(); tp.trim();
+  while (sv.endsWith("/")) sv.remove(sv.length() - 1);
+  if (!on && !sv.length() && !tp.length()) { SPIFFS.remove(PUSH_FILE); pushLoad(); return true; }
+  File f = SPIFFS.open(PUSH_FILE, "w");
+  if (!f) return false;
+  f.print(String(on ? "1" : "0") + "\n" + sv + "\n" + tp + "\n");
+  f.close();
+  pushLoad();
+  return true;
+}
+// 0 = off, 1 = every message, 2 = only when we are mentioned
+static uint8_t pushDefault(const char* key) { return key[0] == '@' ? 0 : 2; }   // a group tells you when you are mentioned ("2") until set to off; a private chat stays off until switched on
+static uint8_t pushMode(const char* key) {
+  uint8_t m = pushDefault(key);
+  File f = SPIFFS.open(PUSHG_FILE, "r");
+  if (!f) return m;
+  while (f.available()) {
+    String l = f.readStringUntil('\n');
+    l.trim();
+    if (l.length() > 2 && l[1] == ' ' && strcmp(l.c_str() + 2, key) == 0) { m = l[0] - '0'; break; }
+  }
+  f.close();
+  if (m > 2) return pushDefault(key);
+  return (key[0] != '@' && m == 1) ? 2 : m;   // a group has no "every message" any more; an old setting counts as mentions only
+}
+static void pushSetMode(const char* key, uint8_t m) {
+  String out;
+  int n = 0;
+  File f = SPIFFS.open(PUSHG_FILE, "r");
+  if (f) {
+    while (f.available()) {
+      String l = f.readStringUntil('\n');
+      l.trim();
+      if (l.length() > 2 && l[1] == ' ' && strcmp(l.c_str() + 2, key) != 0 && n < 31) { out += l + "\n"; n++; }
+    }
+    f.close();
+  }
+  if (m != pushDefault(key)) out += String((int)m) + " " + key + "\n";   // only what differs from the default is stored
+  if (!out.length()) { SPIFFS.remove(PUSHG_FILE); return; }
+  File g = SPIFFS.open(PUSHG_FILE, "w");
+  if (g) { g.print(out); g.close(); }
+}
+
+static void pushTask(void*) {
+  for (;;) {
+    PushJob j;
+    bool have = false;
+    portENTER_CRITICAL(&push_mux);
+    if (push_qn) {
+      j = push_q[0];
+      for (uint8_t i = 1; i < push_qn; i++) push_q[i - 1] = push_q[i];
+      push_qn--;
+      have = true;
+    } else {
+      push_busy = false;
+    }
+    portEXIT_CRITICAL(&push_mux);
+    if (!have) break;
+    String url = push_srv;
+    if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
+    url += String("/") + push_top;
+    HTTPClient http;
+    WiFiClientSecure* sc = NULL;   // only the kind that is needed: the secure one is the big one
+    WiFiClient* pl = NULL;
+    if (url.startsWith("https://")) {
+      sc = new WiFiClientSecure;
+      sc->setInsecure();   // encrypted, but the server's certificate is not checked
+      sc->setHandshakeTimeout(8);
+    } else {
+      pl = new WiFiClient;
+    }
+    int code = -1;
+    if (sc ? http.begin(*sc, url) : http.begin(*pl, url)) {
+      http.setReuse(false);
+      http.setConnectTimeout(6000);
+      http.setTimeout(6000);
+      http.addHeader("Title", "MC7580");
+      http.addHeader("Content-Type", "text/plain; charset=utf-8");
+      code = http.POST((uint8_t*)j.txt, strlen(j.txt));
+      http.end();
+    }
+    delete sc;
+    delete pl;
+    if (code >= 200 && code < 300) strcpy(push_res, "ok");
+    else if (code <= 0) strcpy(push_res, "geen verbinding");
+    else snprintf(push_res, sizeof(push_res), "fout %d", code);
+    DLOG.printf("[%us] push: %s (%d%s%s)\n", (unsigned)(millis() / 1000), push_res, code, code < 0 ? " " : "", code < 0 ? HTTPClient::errorToString(code).c_str() : "");
+    vTaskDelay(pdMS_TO_TICKS(1500));   // do not flood the server
+  }
+  vTaskDelete(NULL);
+}
+static void pushSend(const char* txt) {
+  if (!push_on || WiFi.status() != WL_CONNECTED) return;
+  bool start = false;
+  portENTER_CRITICAL(&push_mux);
+  if (push_qn < 4) {
+    strncpy(push_q[push_qn].txt, txt, sizeof(push_q[0].txt) - 1);
+    push_q[push_qn].txt[sizeof(push_q[0].txt) - 1] = 0;
+    push_qn++;
+  }
+  if (!push_busy) { push_busy = true; start = true; }
+  portEXIT_CRITICAL(&push_mux);
+  if (start && xTaskCreate(pushTask, "push", 10240, NULL, 1, NULL) != pdPASS) {
+    DLOG.printf("[%us] push: taak starten mislukt (heap %u)\n", (unsigned)(millis() / 1000), (unsigned)ESP.getFreeHeap());
+    portENTER_CRITICAL(&push_mux);
+    push_busy = false;
+    push_qn = 0;
+    portEXIT_CRITICAL(&push_mux);
+  }
+}
+// a message arrived in chat "key" (a group name, or "@" + id for a private chat): tell the phone when that chat is set for it
+static void pushNote(const char* key, bool dm, const char* text) {
+  if (!push_on) return;
+  uint8_t m = pushMode(key);
+  if (!m) return;
+  char b[72];
+  if (dm) {
+    snprintf(b, sizeof(b), "Nieuw privébericht");
+  } else {   // a group: only when we are mentioned, also when that group is open on the phone
+    char me[48];
+    snprintf(me, sizeof(me), "@[%s]", prefs.name);
+    if (!strstr(text, me)) return;
+    snprintf(b, sizeof(b), "Je bent genoemd in %s", key);
+  }
+  pushSend(b);
 }
 
 static void saveConvs() {
@@ -625,7 +904,7 @@ static void loadConvs() {
   for (int i = 0; i < CONV_MAX; i++) convs[i].name[sizeof(convs[i].name) - 1] = 0;
 }
 
-static void heardAdd(const uint8_t* key, const char* name, uint8_t hops, uint8_t type) {
+static void heardAdd(const uint8_t* key, const char* name, uint8_t hops, uint8_t type, int32_t lat = 0, int32_t lon = 0) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   int slot = -1, free_slot = -1, old = 0;
   uint32_t now = millis();
@@ -639,6 +918,7 @@ static void heardAdd(const uint8_t* key, const char* name, uint8_t hops, uint8_t
       : (uint32_t)(now - heard[i].at) > (uint32_t)(now - heard[old].at);
     if (better) old = i;
   }
+  bool fresh = slot < 0;   // a new entry (a free slot, or one that takes over the oldest)
   if (slot < 0) slot = free_slot >= 0 ? free_slot : old;
   Heard& h = heard[slot];
   h.used = 1;
@@ -648,8 +928,94 @@ static void heardAdd(const uint8_t* key, const char* name, uint8_t hops, uint8_t
   memset(h.name, 0, sizeof(h.name));
   strncpy(h.name, name, sizeof(h.name) - 1);
   h.at = now ? now : 1;
+  if (lat || lon) { h.hasloc = 1; h.lat = lat; h.lon = lon; }   // an advert without a location keeps the one we had
+  else if (fresh) h.hasloc = 0;   // a new entry that took over another slot
   xSemaphoreGive(mtx);
 }
+
+/* Private messages, to try out from the console ("dmack", "dmwacht"): both are lost at a restart.
+   dm_ack_adj: milliseconds added to (or taken from) the wait for the ACK of a message sent along a known path.
+   dm_wait_extra: extra wait after that before the message is sent again (was fixed at 1000). */
+static int32_t dm_ack_adj = 0;
+static uint32_t dm_wait_extra = 1000;
+static String dmTimeCmd(const String& arg, bool ack) {
+  String a = arg; a.trim();
+  if (a.length()) {
+    if (a == "0" && ack) dm_ack_adj = 0;
+    else if (a == "reset") { if (ack) dm_ack_adj = 0; else dm_wait_extra = 1000; }
+    else if (ack) {
+      long v = a.toInt();
+      if (v == 0 || (a[0] != '+' && a[0] != '-')) return "gebruik: dmack +500 | dmack -200 | dmack 0\n";
+      long n = dm_ack_adj + v;
+      dm_ack_adj = (int32_t)(n < -400 ? -400 : n > 30000 ? 30000 : n);
+    } else {
+      long v = a.toInt();
+      if (a[0] != '+' && a[0] != '-' && a != "0") return "gebruik: dmwacht +500 | dmwacht -200 | dmwacht 0 (0 = geen extra wachttijd) | dmwacht reset\n";
+      long n = (a[0] == '+' || a[0] == '-') ? (long)dm_wait_extra + v : 0;
+      dm_wait_extra = (uint32_t)(n < 0 ? 0 : n > 30000 ? 30000 : n);
+    }
+  }
+  return ack ? String("wachttijd op de ACK (direct pad): ") + (dm_ack_adj >= 0 ? "+" : "") + String(dm_ack_adj) + " ms t.o.v. de berekende tijd\n"
+             : String("extra wachttijd voor opnieuw sturen: ") + String((unsigned)dm_wait_extra) + " ms (standaard 1000)\n";
+}
+
+/* Repeater test (console "rpt ..."): the console asks, loop() talks to the repeater, "rpt" shows the last answer.
+   One request at a time. Nothing is stored: the password goes into the one login packet and is gone. */
+static volatile uint8_t rpt_req = 0;    // asked by the console, taken by loop(): 1 ping, 2 login, 3 status, 4 command
+static volatile uint8_t rpt_wait = 0;   // 1 = sent, waiting for the answer (loop() only)
+static uint8_t rpt_key[32];
+static char rpt_name[32];
+static char rpt_arg[84];                // password or command
+static uint8_t rpt_psz = 1;             // ping: path hash size, 0 = 1 byte, 1 = 2 bytes
+static char rpt_txt[176];               // the text the repeater answered to the last command (for the web page)
+static char rpt_out[640];               // the last answer (under mtx)
+static volatile uint8_t rpt_state = 0;  // for the web page: 0 nothing, 1 busy, 2 answer, 3 failed
+static uint8_t rpt_op = 0;              // what the answer is about (1 ping, 2 login, 3 status, 4 command)
+static uint8_t rpt_role = 0, rpt_fwl = 0;
+static float rpt_snr_out = 0, rpt_snr_back = 0;
+static uint32_t rpt_ms = 0;
+static uint8_t rpt_via[4];                // manual route: 1-byte hashes of the repeaters in between (empty = let the mesh find it)
+static uint8_t rpt_via_n = 0;
+static bool rpt_via_set = false;         // the path in the repeater contact is a manual route (so it must go when the route is set back to automatic)
+static uint8_t rpt_retried = 0;         // an unanswered request is sent once more as flood (only when a learned path was used)
+static bool rpt_logged = false;         // we are logged in at rpt_lkey (a repeater forgets us after a restart)
+static uint8_t rpt_lkey[32];
+static volatile uint8_t rpt_chain = 0;  // status (3) or neighbours (5) was asked: log in first, then ask
+#define RPT_NB_MAX 16
+#define RPT_NB_PAGE 6   // one page of neighbours per request, strongest first; the page asks for the next ones with an offset
+static uint8_t rpt_nb_id[RPT_NB_MAX][4];   // neighbours of a repeater: first 4 bytes of the key, seconds since heard, SNR x 4
+static uint32_t rpt_nb_ago[RPT_NB_MAX];
+static int8_t rpt_nb_snr[RPT_NB_MAX];
+static uint8_t rpt_nb_n = 0;
+static uint16_t rpt_nb_total = 0, rpt_nb_off = 0;
+
+/* A note that survives a crash/restart (RTC memory is kept over a reset): which repeater step was running. The next boot logs it. */
+static RTC_NOINIT_ATTR uint32_t crumb_magic;
+static RTC_NOINIT_ATTR uint8_t crumb_step;
+static inline void crumb(uint8_t s) { crumb_magic = 0xC0FFEE42; crumb_step = s; }
+static void rptSay(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void rptSay(const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  vsnprintf(rpt_out, sizeof(rpt_out), fmt, ap);
+  xSemaphoreGive(mtx);
+  va_end(ap);
+}
+#define RPT_FAIL(...) do { rptSay(__VA_ARGS__); rpt_state = 3; } while (0)
+
+// the numbers of RepeaterStats are copied as the repeater sends them (same field order as MeshCore)
+struct RptStats {
+  uint16_t batt_mv, tx_queue;
+  int16_t noise_floor, last_rssi;
+  uint32_t n_recv, n_sent, air_secs, up_secs;
+  uint32_t sent_flood, sent_direct, recv_flood, recv_direct;
+  uint16_t err_events;
+  int16_t last_snr;   // x 4
+  uint16_t dup_direct, dup_flood;
+  uint32_t rx_air_secs, n_recv_errors;
+};
+static RptStats rpt_stats;
 
 static void parseStore(const String& csv) {
   store_n = 0;
@@ -754,7 +1120,22 @@ static void watchSet(Watch* arr, const String& csv, bool is_channel) {
   xSemaphoreGive(mtx);
 }
 
+/* The same message often arrives several times (via different repeaters). The counters per group should count it once,
+   so the last 48 packet hashes are remembered and a copy of one of them is not counted again. */
+#define WSEEN_N 48
+static uint8_t wseen[WSEEN_N][8];
+static uint8_t wseen_next = 0;
+static bool watchDup(const mesh::Packet* p) {
+  uint8_t h[MAX_HASH_SIZE];
+  p->calculatePacketHash(h);
+  for (int i = 0; i < WSEEN_N; i++) if (memcmp(wseen[i], h, 8) == 0) return true;
+  memcpy(wseen[wseen_next], h, 8);
+  wseen_next = (wseen_next + 1) % WSEEN_N;
+  return false;
+}
+
 static void watchRx(const mesh::Packet* p) {
+  if (watchDup(p)) return;
   xSemaphoreTake(mtx, portMAX_DELAY);
   uint32_t now = millis();
   if (p->getPayloadType() == PAYLOAD_TYPE_GRP_TXT && p->payload_len > 0) {
@@ -857,7 +1238,7 @@ protected:
     if (contact.type == ADV_TYPE_REPEATER) { adv_rep++; repAdd(contact.id.pub_key, contact.name); }
     else if (contact.type == ADV_TYPE_CHAT) adv_chat++;
     if (contact.type == ADV_TYPE_NONE) return;
-    heardAdd(contact.id.pub_key, contact.name, path_len & 63, contact.type);   // every kind: people, repeaters, rooms, sensors
+    heardAdd(contact.id.pub_key, contact.name, path_len & 63, contact.type, contact.gps_lat, contact.gps_lon);   // every kind: people, repeaters, rooms, sensors
     if (contact.type == ADV_TYPE_CHAT) dmCatch(contact);
   }
   void onContactPathUpdated(const ContactInfo& contact) override {}
@@ -875,7 +1256,13 @@ protected:
     dm_seen_next = (dm_seen_next + 1) % 8;
     char line[200];
     snprintf(line, sizeof(line), "%s: %s", from.name, text);
-    addMsg(getRTCClock()->getCurrentTime(), pkt->isRouteDirect() ? 0 : (pkt->path_len & 63), 0, line, pkt, dmTag(from.id.pub_key));
+    rxcLink(pkt, addMsg(getRTCClock()->getCurrentTime(), pkt->isRouteDirect() ? 0 : (pkt->path_len & 63), 0, line, pkt, dmTag(from.id.pub_key)));
+    if (push_on) {
+      char k[12];
+      k[0] = '@';
+      dmId(from.id.pub_key, k + 1);
+      pushNote(k, true, text);
+    }
   }
   // the other side confirms a private message: delivered
   ContactInfo* processAck(const uint8_t* data) override {
@@ -893,13 +1280,113 @@ protected:
     }
     return NULL;
   }
-  void onCommandDataRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char* text) override {}
+  // the reply to a command we sent to a repeater
+  void onCommandDataRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char* text) override {
+    if (!rpt_wait || rpt_kind != 4 || memcmp(from.id.pub_key, rpt_key, 32) != 0) return;
+    rpt_wait = 0;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    strncpy(rpt_txt, text, sizeof(rpt_txt) - 1);
+    rpt_txt[sizeof(rpt_txt) - 1] = 0;
+    xSemaphoreGive(mtx);
+    rptSay("%s: %s\n", rpt_name, text);
+    rpt_state = 2;
+  }
   void onCLICommandRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char* text, char* reply) override {}
   void onSignedMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const uint8_t* sender_prefix, const char* text) override {}
   uint8_t onContactRequest(const ContactInfo& contact, uint32_t sender_timestamp, const uint8_t* data, uint8_t len, uint8_t* reply) override { return 0; }
-  void onContactResponse(const ContactInfo& contact, const uint8_t* data, uint8_t len) override {}
+  // ---- repeater test ----
+  uint8_t rpt_kind = 0;        // what we wait for: 1 ping, 2 login, 3 status, 4 command
+  uint32_t rpt_tag = 0, rpt_auth = 0, rpt_t0 = 0, rpt_deadline = 0;
+  uint8_t rpt_ckey[32];        // the repeater contact we added ourselves (only one at a time)
+  bool rpt_has_contact = false;
+  static const char* rptRole(uint8_t perm) {
+    switch (perm & 3) { case 3: return "beheerder"; case 2: return "lezen en schrijven"; case 1: return "alleen lezen"; default: return "gast"; }
+  }
+  void onContactResponse(const ContactInfo& contact, const uint8_t* data, uint8_t len) override {
+    if (!rpt_wait || memcmp(contact.id.pub_key, rpt_key, 32) != 0) return;
+    crumb(5);   // an answer is being handled
+    if (rpt_kind == 2 && len >= 8 && data[4] == RESP_SERVER_LOGIN_OK) {
+      rpt_wait = 0;
+      rpt_logged = true;
+      memcpy(rpt_lkey, rpt_key, 32);
+      rpt_role = data[7] & 3;
+      rpt_fwl = len >= 13 ? data[12] : 0;
+      if (rpt_chain) {            // status or neighbours were asked: now that we are in, ask for it
+        rpt_req = rpt_chain;
+        rpt_chain = 0;
+        return;
+      }
+      rptSay("%s: ingelogd als %s (rechten %u), firmware-niveau %u\n", rpt_name, rptRole(data[7]), (unsigned)data[7], (unsigned)rpt_fwl);
+      rpt_state = 2;
+    } else if (rpt_kind == 5 && len >= 8) {
+      uint32_t tg;
+      memcpy(&tg, data, 4);
+      if (tg != rpt_tag) return;
+      rpt_wait = 0;
+      uint16_t total, got;
+      memcpy(&total, data + 4, 2);
+      memcpy(&got, data + 6, 2);
+      rpt_nb_total = total;
+      for (uint16_t i = 0; i < got && rpt_nb_n < RPT_NB_MAX && 8 + (i + 1) * 9 <= len; i++) {
+        const uint8_t* e = data + 8 + i * 9;
+        memcpy(rpt_nb_id[rpt_nb_n], e, 4);
+        memcpy(&rpt_nb_ago[rpt_nb_n], e + 4, 4);
+        rpt_nb_snr[rpt_nb_n] = (int8_t)e[8];
+        rpt_nb_n++;
+      }
+      String o = String(rpt_name) + ": buren " + String(rpt_nb_off + 1) + "-" + String(rpt_nb_off + rpt_nb_n) + " van " + String(total) + "\n";
+      for (int i = 0; i < rpt_nb_n; i++) {
+        char b[60];
+        snprintf(b, sizeof(b), "%02x%02x%02x%02x  %.2f dB  %us\n", rpt_nb_id[i][0], rpt_nb_id[i][1], rpt_nb_id[i][2], rpt_nb_id[i][3], rpt_nb_snr[i] / 4.0f, (unsigned)rpt_nb_ago[i]);
+        if (o.length() + strlen(b) < sizeof(rpt_out) - 1) o += b;
+      }
+      rptSay("%s", o.c_str());
+      rpt_state = 2;
+    } else if (rpt_kind == 3 && len >= 4) {
+      uint32_t tg;
+      memcpy(&tg, data, 4);
+      if (tg != rpt_tag) return;
+      rpt_wait = 0;
+      if (len < 4 + sizeof(RptStats)) {
+        char hex[100];
+        int n = len > 40 ? 40 : len;
+        for (int i = 0; i < n; i++) sprintf(&hex[i * 2], "%02x", data[i]);
+        RPT_FAIL("%s: antwoord te kort (%u bytes): %s\n", rpt_name, (unsigned)len, hex);
+        return;
+      }
+      RptStats st;
+      memcpy(&st, data + 4, sizeof(st));
+      rpt_stats = st;
+      float txp = st.up_secs ? st.air_secs * 100.0f / st.up_secs : 0, rxp = st.up_secs ? st.rx_air_secs * 100.0f / st.up_secs : 0;
+      rptSay("%s status:\nUptime: %us\nPackets received: %u\nPackets sent: %u\nSent (Direct): %u\nSent (Flood): %u\n"
+             "Received (Direct): %u\nReceived (Flood): %u\nDuplicates: %u (Direct: %u, Flood: %u)\n"
+             "TX airtime: %us (%.2f%%)\nRX airtime: %us (%.2f%%)\nPacket errors: %u\nOutbound queue: %u\n"
+             "Noise floor: %d dBm\nBattery: %umV\nLast RSSI: %d dBm, SNR %.2f dB\n",
+             rpt_name, (unsigned)st.up_secs, (unsigned)st.n_recv, (unsigned)st.n_sent, (unsigned)st.sent_direct, (unsigned)st.sent_flood,
+             (unsigned)st.recv_direct, (unsigned)st.recv_flood, (unsigned)st.dup_direct + st.dup_flood, (unsigned)st.dup_direct, (unsigned)st.dup_flood,
+             (unsigned)st.air_secs, txp, (unsigned)st.rx_air_secs, rxp, (unsigned)st.n_recv_errors, (unsigned)st.tx_queue,
+             (int)st.noise_floor, (unsigned)st.batt_mv, (int)st.last_rssi, st.last_snr / 4.0f);
+      rpt_state = 2;
+    }
+  }
+  void onTraceRecv(mesh::Packet* packet, uint32_t tag, uint32_t auth_code, uint8_t flags, const uint8_t* path_snrs, const uint8_t* path_hashes, uint8_t path_len) override {
+    if (!rpt_wait || rpt_kind != 1 || tag != rpt_tag) return;
+    rpt_wait = 0;
+    if ((path_len >> (flags & 3)) < 1) { RPT_FAIL("%s: ping kwam terug zonder hop\n", rpt_name); return; }
+    rpt_snr_out = ((int8_t)path_snrs[0]) / 4.0f;
+    rpt_snr_back = packet->getSNR();
+    rpt_ms = millis() - rpt_t0;
+    rpt_state = 2;
+    rptSay("%s: direct bereik. SNR heen %.1f dB, terug %.1f dB, %u ms\n", rpt_name, ((int8_t)path_snrs[0]) / 4.0f, packet->getSNR(), (unsigned)(millis() - rpt_t0));
+  }
   uint32_t calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const override { return 500 + 16.0f * pkt_airtime_millis; }
-  uint32_t calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t path_len) const override { return 500 + pkt_airtime_millis * 6; }
+  // direct: every hop of the path needs time to send the message and, afterwards, to bring the ACK back (the same formula as the MeshCore apps use).
+  // Before, the wait did not grow with the path, so on a 4-hop path the retry left while the ACK was still on its way: extra traffic and collisions.
+  uint32_t calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t path_len) const override {
+    uint8_t hops = (path_len == OUT_PATH_UNKNOWN) ? 0 : (path_len & 63);
+    int32_t t = 500 + (int32_t)((pkt_airtime_millis * 6.0f + 250.0f) * (hops + 1)) + (path_len == OUT_PATH_UNKNOWN ? 0 : dm_ack_adj);
+    return (uint32_t)(t < 500 ? 500 : t);
+  }
   void onSendTimeout() override {}
 
   void onChannelMessageRecv(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t timestamp, const char* text) override {
@@ -924,7 +1411,17 @@ protected:
         if (found[0]) rg = rgIndex(found);
       }
     }
-    addMsg(getRTCClock()->getCurrentTime(), pkt->isRouteDirect() ? 0 : (pkt->path_len & 63), 0, text, pkt, tag, rg, pkt->hasTransportCodes() ? pkt->transport_codes[0] : 0);
+    rxcLink(pkt, addMsg(getRTCClock()->getCurrentTime(), pkt->isRouteDirect() ? 0 : (pkt->path_len & 63), 0, text, pkt, tag, rg, pkt->hasTransportCodes() ? pkt->transport_codes[0] : 0));
+    if (push_on) {   // which group was it? the one we have open, or one from the stored list
+      char nm[32];
+      nm[0] = 0;
+      xSemaphoreTake(mtx, portMAX_DELAY);
+      if (cur_channel[0] && tagOf(cur_channel) == tag) strncpy(nm, cur_channel, sizeof(nm) - 1);
+      else for (int i = 0; i < store_n; i++) if (tagOf(store_names[i]) == tag) { strncpy(nm, store_names[i], sizeof(nm) - 1); break; }
+      xSemaphoreGive(mtx);
+      nm[sizeof(nm) - 1] = 0;
+      if (nm[0]) pushNote(nm, false, text);
+    }
   }
 
   bool getCADEnabled() const override { return cad_on; }
@@ -954,12 +1451,15 @@ protected:
     if (id) {
       markMsg(id, 2, true, packet->isRouteDirect() ? 0 : (packet->path_len & 63));
       echoAdd(id, packet);
+      hopStat(packet, true);
     } else {
+      rxcAdd(packet);
       watchRx(packet);
+      hopStat(packet, false);
     }
   }
 
-  // all outgoing flood traffic: 2-byte path hash, plus region scope when configured
+  // all outgoing flood traffic: path hash of 1, 2 (default) or 3 bytes, plus region scope when configured
   void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay_millis = 0) override {
     pkt->calculatePacketHash(last_hash);   // trackLast() ties this hash to the message
     floodOut(pkt, delay_millis);
@@ -972,9 +1472,9 @@ protected:
       uint16_t codes[2];
       codes[0] = scope_key.calcTransportCode(pkt);
       codes[1] = 0;
-      sendFlood(pkt, codes, delay_millis, PATH_HASH_BYTES);
+      sendFlood(pkt, codes, delay_millis, path_hash_bytes);
     } else {
-      sendFlood(pkt, delay_millis, PATH_HASH_BYTES);
+      sendFlood(pkt, delay_millis, path_hash_bytes);
     }
   }
 
@@ -1138,7 +1638,7 @@ public:
   }
 
   // send a private message to the conversation with this key
-  bool dmSend(const uint8_t* key, const char* text, uint32_t now) {
+  bool dmSend(const uint8_t* key, const char* text, uint32_t now, uint32_t reuse = 0) {
     uint16_t tag = dmTag(key);
     ContactInfo* c = lookupContactByPubKey(key, 32);
     if (!c) { addMsg(now, 0, 2, "(nog geen advert van deze persoon)", NULL, tag); return false; }
@@ -1150,12 +1650,17 @@ public:
       msgRetryInfo(dm_out[slot].id, dm_out[slot].n ? dm_out[slot].n - 1 : 0, 1);
     }
     uint32_t ack = 0, est = 0;
+    uint32_t old_ts = reuse ? msgReset(reuse) : 0;   // retry from the page: same bubble, same time stamp (the other side then sees it is a copy)
+    if (old_ts) now = old_ts; else reuse = 0;
     int rc = sendMessage(*c, now, 0, text, ack, est);
-    if (rc == MSG_SEND_FAILED) { addMsg(now, 0, 2, "(versturen mislukt, bericht te lang?)", NULL, tag); return false; }
-    char line[200];
-    snprintf(line, sizeof(line), "%s: %s", sender_name, text);
-    uint32_t id = addMsg(now, 0, 1, line, NULL, tag);
-    markMsg(id, 1, false, 0);
+    if (rc == MSG_SEND_FAILED) { if (reuse) msgRetryInfo(reuse, 0, 1); else addMsg(now, 0, 2, "(versturen mislukt, bericht te lang?)", NULL, tag); return false; }
+    uint32_t id = reuse;
+    if (!id) {
+      char line[200];
+      snprintf(line, sizeof(line), "%s: %s", sender_name, text);
+      id = addMsg(now, 0, 1, line, NULL, tag);
+      markMsg(id, 1, false, 0);
+    }
     DmOut& o = dm_out[slot];
     memset(&o, 0, sizeof(o));
     o.used = 1;
@@ -1164,7 +1669,7 @@ public:
     o.id = id;
     o.ts = now;
     o.acks[0] = ack;
-    o.deadline = millis() + est + 1000;
+    o.deadline = millis() + est + dm_wait_extra;
     strncpy(o.text, text, sizeof(o.text) - 1);
     return true;
   }
@@ -1199,9 +1704,85 @@ public:
       uint32_t ack = 0, est = 0;
       if (sendMessage(*c, o.ts, o.n, o.text, ack, est) == MSG_SEND_FAILED) { msgRetryInfo(o.id, o.n - 1, 1); o.used = 0; continue; }
       o.acks[o.n++] = ack;
-      o.deadline = millis() + est + 1000;
+      o.deadline = millis() + est + dm_wait_extra;
       msgRetryInfo(o.id, o.n - 1, 0);
     }
+  }
+
+  // repeater test: take the request the console left, send it, and give up when no answer comes
+  void rptTick() {
+    uint32_t t = millis();
+    if (rpt_wait && (int32_t)(t - rpt_deadline) >= 0) {
+      rpt_wait = 0;
+      uint8_t ch = rpt_chain;
+      ContactInfo* cc = lookupContactByPubKey(rpt_key, 32);
+      bool had_path = cc && !rpt_via_set && cc->out_path_len != OUT_PATH_UNKNOWN;   // a learned path may be stale: forget it, the next send floods and learns a new one
+      if (had_path) cc->out_path_len = OUT_PATH_UNKNOWN;
+      if (rpt_kind >= 2 && rpt_kind <= 3 || rpt_kind == 5) { rpt_logged = false; rpt_chain = 0; }   // log in again next time
+      if (had_path && !rpt_retried && rpt_kind >= 2 && rpt_kind != 4) {   // login, status, neighbours: safe to ask again at once (a command is not repeated)
+        rpt_retried = 1;
+        rpt_req = (rpt_kind == 2 && ch) ? ch : rpt_kind;
+      } else {
+        RPT_FAIL("%s: geen antwoord (%s)\n", rpt_name, rpt_kind == 1 ? "ping" : rpt_kind == 2 ? "login" : rpt_kind == 3 ? "status" : rpt_kind == 5 ? "buren" : "opdracht");
+      }
+    }
+    uint8_t req = rpt_req;
+    if (!req) return;
+    rpt_req = 0;
+    if ((req == 3 || req == 5) && !(rpt_logged && memcmp(rpt_lkey, rpt_key, 32) == 0)) { rpt_chain = req; req = 2; }   // status needs a login first (a guest login with a blank password also works)
+    if (req == 4 && !(rpt_logged && memcmp(rpt_lkey, rpt_key, 32) == 0)) { RPT_FAIL("%s: eerst inloggen\n", rpt_name); return; }
+    crumb(1);   // start of a repeater request
+    ContactInfo* c = lookupContactByPubKey(rpt_key, 32);
+    if (!c) {   // one repeater contact at a time: the old one goes
+      if (rpt_has_contact) {
+        ContactInfo* old = lookupContactByPubKey(rpt_ckey, 32);
+        if (old) removeContact(*old);
+        rpt_has_contact = false;
+      }
+      crumb(2);   // replacing the repeater contact
+      ContactInfo ci;
+      memset(&ci, 0, sizeof(ci));
+      ci.id = mesh::Identity(rpt_key);
+      strncpy(ci.name, rpt_name, sizeof(ci.name) - 1);
+      ci.type = ADV_TYPE_REPEATER;
+      ci.out_path_len = OUT_PATH_UNKNOWN;
+      ci.lastmod = getRTCClock()->getCurrentTime();
+      if (!addContact(ci)) { RPT_FAIL("%s: geen plek voor nog een contact\n", rpt_name); return; }
+      c = lookupContactByPubKey(rpt_key, 32);
+      if (!c) { RPT_FAIL("%s: contact niet gevonden\n", rpt_name); return; }
+      memcpy(rpt_ckey, rpt_key, 32);
+      rpt_has_contact = true;
+      rpt_via_set = false;
+    }
+    if (rpt_via_n) { c->out_path_len = rpt_via_n; memcpy(c->out_path, rpt_via, rpt_via_n); rpt_via_set = true; }   // 1 byte per hop
+    else if (rpt_via_set) { c->out_path_len = OUT_PATH_UNKNOWN; rpt_via_set = false; }   // back to automatic: flood once, the repeater answers with the path
+    // otherwise the path the mesh learned stays: after the first answer every request goes direct (faster, less airtime)
+    crumb(3);   // sending
+    uint32_t est = 0;
+    rpt_kind = req;
+    rpt_t0 = t;
+    if (req == 1) {
+      getRNG()->random((uint8_t*)&rpt_tag, 4);
+      getRNG()->random((uint8_t*)&rpt_auth, 4);
+      mesh::Packet* pkt = createTrace(rpt_tag, rpt_auth, rpt_psz);
+      if (!pkt) { RPT_FAIL("%s: geen pakket beschikbaar\n", rpt_name); return; }
+      sendDirect(pkt, rpt_key, 1 << rpt_psz);
+      est = 6000;
+    } else {
+      int rc;
+      if (req == 2) rc = sendLogin(*c, rpt_arg, est);
+      else if (req == 3) rc = sendRequest(*c, (uint8_t)0x01, rpt_tag, est);   // REQ_TYPE_GET_STATUS
+      else if (req == 5) {   // REQ_TYPE_GET_NEIGHBOURS: version 0, up to 14, from offset, strongest first, 4 bytes of each key, 4 random bytes
+        uint8_t rq[11] = { 0x06, 0, RPT_NB_PAGE, (uint8_t)(rpt_nb_off & 255), (uint8_t)(rpt_nb_off >> 8), 2, 4, 0, 0, 0, 0 };
+        getRNG()->random(rq + 7, 4);
+        rc = sendRequest(*c, rq, sizeof(rq), rpt_tag, est);
+      }
+      else rc = sendCommandData(*c, getRTCClock()->getCurrentTimeUnique(), 0, TXT_TYPE_CLI_DATA, rpt_arg, est);
+      if (rc == MSG_SEND_FAILED) { RPT_FAIL("%s: versturen mislukt\n", rpt_name); return; }
+    }
+    crumb(4);   // sent, waiting for the answer
+    rpt_deadline = millis() + est + 4000;
+    rpt_wait = 1;
   }
 
   // our own advert: lets others (who wait for it) pick up our key
@@ -1235,6 +1816,7 @@ MyMesh the_mesh(radio_driver, fast_rng, rtc_clock, tables);
 
 static AsyncWebServer server(80);
 static bool ap_mode = false;
+static bool fb_ap = false;   // emergency access point is on next to the (lost) wifi connection
 static bool ntp_ok = false;
 static String net_list;     // JSON array of scanned SSIDs
 
@@ -1267,6 +1849,7 @@ static volatile bool pending_dm = false;     // a private message to send
 static uint8_t pd_key[32];
 static char pd_text[161];
 static uint32_t pd_time = 0;
+static uint32_t pd_mid = 0;   // retry of this own message (0 = a new message)
 static volatile bool pending_adv = false;    // send our own advert
 
 // refuse the bigger answers when memory is nearly gone, instead of crashing
@@ -1441,9 +2024,9 @@ static void oledText(int y, uint8_t size, const String& t) {
 
 static void oledDraw() {
   if (!oled_on) return;
-  bool ap = ap_mode;
+  bool ap = ap_mode || fb_ap;
   bool conn = !ap && oled_ready && WiFi.status() == WL_CONNECTED;
-  String ssid = ap ? String(AP_SSID) : String(prefs.ssid);
+  String ssid = ap ? String(fb_ap ? FB_SSID : AP_SSID) : String(prefs.ssid);
   String ip = ap ? WiFi.softAPIP().toString() : (conn ? WiFi.localIP().toString() : String(""));
   String key = String(ap ? "A" : conn ? "C" : "W") + ssid + ip;
   if (key == oled_key) return;   // nothing changed: do not touch the display
@@ -1509,8 +2092,8 @@ static int flashFsTenths() {
 }
 
 /* ---- lock: when on, the node only lets people read and send messages; no settings, key export or update ----
-   Console: "lock on <password>" (first time sets the password), "unlock <password>" unlocks for 10 minutes,
-   "lock on" locks again at once, "lock pw <new>", "lock off". The password is stored as a hash only. */
+   Console: "settings.lock on <password>" (first time sets the password), "unlock <password>" unlocks for 10 minutes,
+   "settings.lock on" locks again at once, "settings.lock pw <new>", "settings.lock off". The password is stored as a hash only. */
 #define LOCK_FILE   "/lock"
 #define UNLOCK_SECS 600
 static bool lock_on = false;
@@ -1538,6 +2121,50 @@ static bool isLocked() {
   return !(unlock_until && (int32_t)(unlock_until - millis()) > 0);
 }
 // a locked node refuses the request; an unlocked one stays unlocked as long as it is being used
+// repeater admin passwords that the person chose to keep on the node: one line "<64 hex key> <password>" each, newest last, at most 8.
+// They are only ever used by the node itself (login with s=1); they are never sent back to the page.
+#define RPPW_FILE "/rppw"
+#define RPPW_MAX  8
+static bool hexKey64(const String& k) {
+  if (k.length() != 64) return false;
+  for (unsigned i = 0; i < 64; i++) if (!isxdigit((unsigned char)k[i])) return false;
+  return true;
+}
+static String rpPwRead() {
+  File f = SPIFFS.open(RPPW_FILE, "r");
+  if (!f) return String();
+  String t = f.readString();
+  f.close();
+  return t;
+}
+static bool rpPwGet(const String& k, String& pw) {
+  String t = rpPwRead();
+  int pos = 0;
+  while (pos < (int)t.length()) {
+    int e = t.indexOf('\n', pos);
+    if (e < 0) e = t.length();
+    if (e - pos > 65 && t[pos + 64] == ' ' && t.substring(pos, pos + 64).equalsIgnoreCase(k)) { pw = t.substring(pos + 65, e); return pw.length() > 0; }
+    pos = e + 1;
+  }
+  return false;
+}
+static void rpPwPut(const String& k, const String& pw) {   // empty password = forget
+  String t = rpPwRead(), out;
+  int pos = 0, n = 0;
+  while (pos < (int)t.length()) {
+    int e = t.indexOf('\n', pos);
+    if (e < 0) e = t.length();
+    String line = t.substring(pos, e);
+    pos = e + 1;
+    if (line.length() > 65 && !line.substring(0, 64).equalsIgnoreCase(k)) { out += line; out += '\n'; n++; }
+  }
+  if (pw.length()) { out += k; out += ' '; out += pw; out += '\n'; n++; }
+  while (n > RPPW_MAX) { out = out.substring(out.indexOf('\n') + 1); n--; }
+  if (!out.length()) { SPIFFS.remove(RPPW_FILE); return; }
+  File f = SPIFFS.open(RPPW_FILE, "w");
+  if (f) { f.print(out); f.close(); }
+}
+
 static bool denyLocked(AsyncWebServerRequest* r) {
   if (isLocked()) { r->send(403, "text/plain", "vergrendeld: instellingen zijn niet te wijzigen"); return true; }
   if (lock_on) unlock_until = (millis() + UNLOCK_SECS * 1000UL) | 1;
@@ -1563,7 +2190,96 @@ static bool channelKnown(const char* name) {
 static bool scopeKnown(const char* name) {
   return !name[0] || strcmp(name, prefs.scope) == 0 || favsHas(name);
 }
-static bool otaGate(AsyncWebServerRequest* r) { return !isLocked() && !crossSite(r); }
+/* ---- login: when on, the page and its data need a password, once per phone ----
+   Its own password (not the one of the lock). A phone that gives the right password gets a random 16-byte token
+   in a cookie; the node remembers 4 tokens in flash. The lock button on the page removes the token again. */
+#define LOGIN_FILE "/loginpw"            // the hash of the login password; the file existing = login on
+#define SESS_FILE  "/sess"
+static bool login_on = false;
+static uint8_t login_hash[32];
+static uint8_t sess[4][16];          // all zero = free slot
+static uint8_t sess_next = 0;
+static uint32_t login_cool = 0;      // no new password attempt before this moment
+static bool lreset_open = true;      // closes five minutes after start-up (see loop)
+static void loginHash(const char* pw, uint8_t* out) {
+  String s = String("dwst-login:") + pw;
+  mesh::Utils::sha256(out, 32, (const uint8_t*)s.c_str(), s.length());
+}
+static void saveSess() {
+  File f = SPIFFS.open(SESS_FILE, "w");
+  if (f) { f.write(&sess[0][0], sizeof(sess)); f.close(); }
+}
+static void loadLogin() {
+  File f = SPIFFS.open(LOGIN_FILE, "r");
+  if (!f) return;
+  if (f.size() == 32 && f.read(login_hash, 32) == 32) login_on = true;
+  f.close();
+  if (!login_on) return;
+  f = SPIFFS.open(SESS_FILE, "r");
+  if (f) { if (f.size() == sizeof(sess)) f.read(&sess[0][0], sizeof(sess)); f.close(); }
+}
+static void setLogin(bool on, const char* pw) {   // switching it signs every phone out
+  login_on = on;
+  memset(sess, 0, sizeof(sess));
+  sess_next = 0;
+  if (on) {
+    loginHash(pw, login_hash);
+    File f = SPIFFS.open(LOGIN_FILE, "w");
+    if (f) { f.write(login_hash, 32); f.close(); }
+    saveSess();
+  } else {
+    memset(login_hash, 0, sizeof(login_hash));
+    SPIFFS.remove(LOGIN_FILE);
+    SPIFFS.remove(SESS_FILE);
+  }
+}
+static int hexNib(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+static bool cookieTok(AsyncWebServerRequest* r, uint8_t* out) {
+  String c = r->header("Cookie");
+  int p = c.indexOf("mc=");
+  while (p > 0 && c[p - 1] != ' ' && c[p - 1] != ';') p = c.indexOf("mc=", p + 1);
+  if (p < 0 || c.length() < (unsigned)p + 35) return false;
+  for (int i = 0; i < 16; i++) {
+    int a = hexNib(c[p + 3 + 2 * i]), b = hexNib(c[p + 4 + 2 * i]);
+    if (a < 0 || b < 0) return false;
+    out[i] = (uint8_t)(a * 16 + b);
+  }
+  return true;
+}
+static int sessFind(const uint8_t* t) {
+  static const uint8_t zero[16] = {0};
+  if (memcmp(t, zero, 16) == 0) return -1;
+  for (int i = 0; i < 4; i++) {
+    uint8_t d = 0;
+    for (int k = 0; k < 16; k++) d |= sess[i][k] ^ t[k];
+    if (d == 0) return i;
+  }
+  return -1;
+}
+static bool authOk(AsyncWebServerRequest* r) {
+  if (!login_on) return true;
+  uint8_t t[16];
+  return cookieTok(r, t) && sessFind(t) >= 0;
+}
+static bool denyAuth(AsyncWebServerRequest* r) {
+  if (authOk(r)) return false;
+  r->send(401, "text/plain", "inloggen nodig");
+  return true;
+}
+// a new phone: random token into a free slot (the oldest one goes when all four are taken) and into the cookie
+static void sessIssue(AsyncWebServerResponse* resp) {
+  uint8_t t[16];
+  for (int i = 0; i < 16; i += 4) { uint32_t x = esp_random(); memcpy(t + i, &x, 4); }
+  memcpy(sess[sess_next], t, 16);
+  sess_next = (sess_next + 1) & 3;
+  saveSess();
+  resp->addHeader("Set-Cookie", String("mc=") + hexStr(t, 16) + "; Path=/; Max-Age=315360000; HttpOnly; SameSite=Strict");
+}
+static bool otaGate(AsyncWebServerRequest* r) { return !isLocked() && !crossSite(r) && authOk(r); }
 static bool lockPwOk(const String& pw) {
   String l = pw;
   l.toLowerCase();
@@ -1573,7 +2289,7 @@ static String unlockCmd(String a) {
   a.trim();
   uint32_t now = millis();
   if (!a.length()) return "unlock <wachtwoord>\n";
-  if (!lock_on) return "lock staat uit\n";
+  if (!lock_on) return "settings.lock staat uit\n";
   if ((int32_t)(lock_cool - now) > 0) return "even wachten voor een nieuwe poging\n";
   uint8_t h[32];
   lockHash(a.c_str(), h);
@@ -1592,9 +2308,9 @@ static String lockCmd(String a) {
   char b[96];
   uint32_t now = millis();
   if (a.length() == 0) {
-    if (!lock_on) return "lock staat uit. Aanzetten: lock on <wachtwoord>\n";
+    if (!lock_on) return "settings.lock staat uit. Aanzetten: settings.lock on <wachtwoord>\n";
     if (isLocked()) return "vergrendeld. Ontgrendelen: unlock <wachtwoord>\n";
-    snprintf(b, sizeof(b), "ontgrendeld, nog %u min; daarna weer vergrendeld. Helemaal uit: lock off\n", (unsigned)((unlock_until - now) / 60000 + 1));
+    snprintf(b, sizeof(b), "ontgrendeld, nog %u min; daarna weer vergrendeld. Helemaal uit: settings.lock off\n", (unsigned)((unlock_until - now) / 60000 + 1));
     return b;
   }
   if (la == "on" || la.startsWith("on ")) {
@@ -1605,40 +2321,129 @@ static String lockCmd(String a) {
       unlock_until = 0;
       return "vergrendeld\n";
     }
-    if (!pw.length()) return "kies een wachtwoord: lock on <wachtwoord>\n";
+    if (!pw.length()) return "kies een wachtwoord: settings.lock on <wachtwoord>\n";
     if (!lockPwOk(pw)) return "wachtwoord: 3 tot 32 tekens, niet on, off of pw\n";
     lockHash(pw.c_str(), lock_hash);
     lock_on = true;
     unlock_until = 0;
     saveLock();
-    return "vergrendeld. Ontgrendelen: unlock <wachtwoord>, uitzetten: lock off\n";
+    return "vergrendeld. Ontgrendelen: unlock <wachtwoord>, uitzetten: settings.lock off\n";
   }
   if (la == "off") {
-    if (!lock_on) return "lock staat al uit\n";
+    if (!lock_on) return "settings.lock staat al uit\n";
     if (isLocked()) return "eerst ontgrendelen: unlock <wachtwoord>\n";
     lock_on = false;
     unlock_until = 0;
     memset(lock_hash, 0, sizeof(lock_hash));
     saveLock();
-    return "lock uit, wachtwoord gewist\n";
+    return "settings.lock uit, wachtwoord gewist\n";
   }
   if (la.startsWith("pw ")) {
     String pw = a.substring(3);
     pw.trim();
-    if (!lock_on) return "zet eerst lock aan: lock on <wachtwoord>\n";
+    if (!lock_on) return "zet eerst settings.lock aan: settings.lock on <wachtwoord>\n";
     if (isLocked()) return "eerst ontgrendelen: unlock <wachtwoord>\n";
     if (!lockPwOk(pw)) return "wachtwoord: 3 tot 32 tekens, niet on, off of pw\n";
     lockHash(pw.c_str(), lock_hash);
     saveLock();
     return "wachtwoord gewijzigd\n";
   }
-  return unlockCmd(a);   // "lock <password>" still works too
+  return unlockCmd(a);   // "settings.lock <password>" still works too
+}
+
+// "rpt ...": talk to a repeater from the console (test of repeater management)
+static String rptCmd(String a) {
+  a.trim();
+  if (isLocked()) return "vergrendeld: typ eerst unlock <wachtwoord>\n";
+  if (!a.length()) {
+    if (rpt_req || rpt_wait) return "wacht op antwoord, typ rpt over een paar seconden\n";
+    String o;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    o = rpt_out[0] ? String(rpt_out) : String("nog niets gevraagd, probeer: rpt list\n");
+    xSemaphoreGive(mtx);
+    return o;
+  }
+  int sp = a.indexOf(' ');
+  String sub = sp < 0 ? a : a.substring(0, sp);
+  String rest = sp < 0 ? String("") : a.substring(sp + 1);
+  rest.trim();
+  sub.toLowerCase();
+  if (sub == "list") {
+    String o;
+    char b[100];
+    int n = 0;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    for (int i = 0; i < HEARD_MAX && n < 20; i++) {
+      if (!heard[i].used || heard[i].type != ADV_TYPE_REPEATER) continue;
+      uint32_t ago = (millis() - heard[i].at) / 60000;
+      snprintf(b, sizeof(b), "%02x%02x%02x %s (%s, %u min)\n", heard[i].key[0], heard[i].key[1], heard[i].key[2], heard[i].name,
+               heard[i].hops ? "via anderen" : "direct", (unsigned)ago);
+      o += b;
+      n++;
+    }
+    xSemaphoreGive(mtx);
+    return n ? o + "gebruik de eerste 6 tekens: rpt ping 7f3a9c\n" : String("geen repeaters gehoord\n");
+  }
+  if (sub != "ping" && sub != "login" && sub != "status" && sub != "cmd" && sub != "nb") return "rpt list | rpt ping X [2] | rpt login X [ww] | rpt status X | rpt nb X | rpt cmd X opdracht | rpt\n";
+  if (rpt_req || rpt_wait) return "er loopt nog een verzoek, wacht op het antwoord (rpt)\n";
+  int sp2 = rest.indexOf(' ');
+  String id = sp2 < 0 ? rest : rest.substring(0, sp2);
+  String arg = sp2 < 0 ? String("") : rest.substring(sp2 + 1);
+  arg.trim();
+  id.toLowerCase();
+  if (id.length() != 64 && (id.length() < 4 || id.length() > 8 || (id.length() & 1))) return "geef 4, 6 of 8 hex-tekens van de sleutel (zie rpt list), of de hele sleutel (64)\n";
+  uint8_t want[32];
+  int wn = id.length() / 2;
+  for (int i = 0; i < wn; i++) {
+    char h[3] = { id[i * 2], id[i * 2 + 1], 0 };
+    char* e = NULL;
+    long v = strtol(h, &e, 16);
+    if (*e) return "de sleutel moet uit hex-tekens bestaan (0-9, a-f)\n";
+    want[i] = (uint8_t)v;
+  }
+  int hit = -1, hits = 0;
+  bool full = (wn == 32);   // the whole key: also fine when the repeater was not heard since the node started (the page remembers adverts, the node does not)
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  for (int i = 0; i < HEARD_MAX; i++) {
+    if (heard[i].used && (full || heard[i].type == ADV_TYPE_REPEATER) && memcmp(heard[i].key, want, wn) == 0) { hit = i; hits++; }
+  }
+  if (full && hits == 0) {
+    memcpy(rpt_key, want, 32);
+    memset(rpt_name, 0, sizeof(rpt_name));
+    snprintf(rpt_name, sizeof(rpt_name), "%02x%02x%02x%02x", want[0], want[1], want[2], want[3]);
+    hits = 1;
+  } else if (hits == 1) {
+    memcpy(rpt_key, heard[hit].key, 32);
+    memset(rpt_name, 0, sizeof(rpt_name));
+    strncpy(rpt_name, heard[hit].name, sizeof(rpt_name) - 1);
+  }
+  xSemaphoreGive(mtx);
+  if (hits == 0) return "die repeater is niet gehoord (rpt list)\n";
+  if (hits > 1) return "meerdere repeaters passen, geef meer tekens\n";
+  uint8_t req = sub == "ping" ? 1 : sub == "login" ? 2 : sub == "status" ? 3 : sub == "nb" ? 5 : 4;
+  if (req == 4 && !arg.length()) return "welke opdracht? bijvoorbeeld: rpt cmd 7f3a9c ver\n";
+  if (req == 1) rpt_psz = (arg == "2") ? 1 : 0;   // default: 1-byte hash, "2" = 2 bytes
+  memset(rpt_arg, 0, sizeof(rpt_arg));
+  if (req >= 2) strncpy(rpt_arg, arg.c_str(), sizeof(rpt_arg) - 1);
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  rpt_out[0] = 0;
+  xSemaphoreGive(mtx);
+  rpt_op = req;
+  rpt_retried = 0;
+  rpt_chain = 0;
+  if (req == 5) { rpt_nb_n = 0; rpt_nb_total = 0; int nbo = arg.toInt(); rpt_nb_off = (nbo > 0 && nbo < 4000) ? nbo : 0; }   // arg = where to start (0 = the strongest)
+  rpt_state = 1;
+  rpt_req = req;
+  return String("verstuurd naar ") + rpt_name + ", typ rpt voor het antwoord\n";
 }
 
 static String runCmd(String c) {
   c.trim();
   { String lw = c; lw.toLowerCase();
-    if (lw == "lock" || lw.startsWith("lock ")) return lockCmd(c.length() > 4 ? c.substring(5) : String(""));
+    if (lw == "rpt" || lw.startsWith("rpt ")) return rptCmd(c.length() > 3 ? c.substring(4) : String(""));
+    if (lw == "dmack" || lw.startsWith("dmack ")) return dmTimeCmd(c.length() > 5 ? c.substring(6) : String(""), true);
+    if (lw == "dmwacht" || lw.startsWith("dmwacht ")) return dmTimeCmd(c.length() > 7 ? c.substring(8) : String(""), false);
+    if (lw == "settings.lock" || lw.startsWith("settings.lock ")) return lockCmd(c.length() > 13 ? c.substring(14) : String(""));
     if (lw == "unlock" || lw.startsWith("unlock ")) return unlockCmd(c.length() > 6 ? c.substring(7) : String("")); }
   c.toLowerCase();
   char b[200];
@@ -1647,11 +2452,11 @@ static String runCmd(String c) {
     o =
       "help          deze lijst\n"
       "advert        eigen advert sturen\n"
-      "lock          stand van het slot\n"
-      "lock on <ww>  vergrendelen\n"
-      "unlock <ww>   10 min ontgrendelen\n"
-      "lock pw <ww>  nieuw wachtwoord\n"
-      "lock off      slot uitzetten\n"
+      "settings.lock          stand van het instellingenslot\n"
+      "settings.lock on <ww>  instellingen vergrendelen\n"
+      "unlock <ww>          10 min ontgrendelen\n"
+      "settings.lock pw <ww>  nieuw wachtwoord\n"
+      "settings.lock off      slot uitzetten\n"
       "get cad       CAD aan of uit?\n"
       "set cad on|off\n"
       "get tx        zendvermogen (dBm)\n"
@@ -1670,6 +2475,15 @@ static String runCmd(String c) {
       "display       scherm 30 s aan\n"
       "reboot        herstarten\n"
       "clear         scherm leegmaken\n"
+      "rpt           repeater testen\n"
+      "rpt list      gehoorde repeaters\n"
+      "rpt ping X [2] direct bereik\n"
+      "rpt login X [ww]  inloggen\n"
+      "rpt status X  status opvragen\n"
+      "rpt nb X [van] buurrepeaters, 6 per keer, sterkste eerst\n"
+      "rpt cmd X ..  opdracht sturen\n"
+      "dmack [+/-ms] wachttijd op de ACK van een privébericht (direct pad)\n"
+      "dmwacht [+/-ms] extra wachttijd voor opnieuw sturen (standaard 1000)\n"
       "update        firmware-update\n";
   } else if (c == "advert") {
     pending_adv = true;   // loop() sends it
@@ -1736,8 +2550,9 @@ static String runCmd(String c) {
     snprintf(b, sizeof(b), "cpu 1m %.0f%% 5m %.0f%% 15m %.0f%% | kern0 %.0f%% kern1 %.0f%%\n", cpu_avg[0], cpu_avg[1], cpu_avg[2], cpu_core[0], cpu_core[1]);
     o = b;
   } else if (c == "wifi") {
-    snprintf(b, sizeof(b), "%s ssid %s ip %s rssi %d\n", ap_mode ? "access point" : "station", ap_mode ? AP_SSID : prefs.ssid,
-             (ap_mode ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(), ap_mode ? 0 : (int)WiFi.RSSI());
+    bool a = ap_mode || fb_ap;
+    snprintf(b, sizeof(b), "%s ssid %s ip %s rssi %d\n", fb_ap ? "noodnetwerk" : ap_mode ? "access point" : "station", fb_ap ? FB_SSID : ap_mode ? AP_SSID : prefs.ssid,
+             (a ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(), a ? 0 : (int)WiFi.RSSI());
     o = b;
   } else if (c == "radio") {
     snprintf(b, sizeof(b), "%.3f MHz SF%u BW%.1f CR%u, tx %d dbm, cad %s, drukte %.1f%%, laatste rssi %d snr %.1f\n", prefs.freq, (unsigned)prefs.sf, prefs.bw,
@@ -1749,7 +2564,7 @@ static String runCmd(String c) {
   } else if (c == "status") {
     snprintf(b, sizeof(b), "%s %s | groep %s scope %s\n", FIRMWARE_VER_TEXT, GIT_COMMIT, prefs.channel, prefs.scope[0] ? prefs.scope : "(geen)");
     o = b;
-    o += runCmd("lock") + runCmd("radio") + runCmd("wifi") + runCmd("cpu") + runCmd("heap") + runCmd("flash") + runCmd("msgs");
+    o += runCmd("settings.lock") + runCmd("radio") + runCmd("wifi") + runCmd("cpu") + runCmd("heap") + runCmd("flash") + runCmd("msgs");
     snprintf(b, sizeof(b), "klok %s\n", ntp_ok ? "ntp" : "niet gesynchroniseerd");
     o += b;
   } else if (c == "reboot" && isLocked()) {
@@ -1790,7 +2605,59 @@ static void setupWeb() {
     r->send(200, "text/plain", "MC7580 ok");
   });
 
+  // login: /api/auth says whether it is needed, /api/login checks the password and gives the phone its cookie,
+  // /api/logout removes it, /api/loginset switches login on (password twice) or off
+  server.on("/api/auth", HTTP_GET, [](AsyncWebServerRequest* r) {
+    r->send(200, "application/json", String("{\"li\":") + (login_on ? "true" : "false") + ",\"ok\":" + (authOk(r) ? "true" : "false") + ",\"rs\":" + (lreset_open ? "true" : "false") + "}");
+  });
+  server.on("/api/login", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    if (!login_on) { r->send(200, "text/plain", "inloggen staat uit"); return; }
+    uint32_t now = millis();
+    if ((int32_t)(login_cool - now) > 0) { r->send(429, "text/plain", "even wachten voor een nieuwe poging"); return; }
+    uint8_t h[32];
+    loginHash(param(r, "pw").c_str(), h);
+    if (memcmp(h, login_hash, 32) != 0) { login_cool = now + 3000; r->send(403, "text/plain", "onjuist wachtwoord"); return; }
+    AsyncWebServerResponse* resp = r->beginResponse(200, "text/plain", "ok");
+    sessIssue(resp);
+    r->send(resp);
+  });
+  server.on("/api/logout", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    uint8_t t[16];
+    if (cookieTok(r, t)) {
+      int i = sessFind(t);
+      if (i >= 0) { memset(sess[i], 0, 16); saveSess(); }
+    }
+    AsyncWebServerResponse* resp = r->beginResponse(200, "text/plain", "ok");
+    resp->addHeader("Set-Cookie", "mc=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
+    r->send(resp);
+  });
+  server.on("/api/loginset", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    if (denyAuth(r)) return;
+    if (param(r, "on") != "1") {
+      setLogin(false, "");
+      r->send(200, "text/plain", "inlogwachtwoord staat uit");
+      return;
+    }
+    String pw = param(r, "pw"), pw2 = param(r, "pw2");
+    if (pw.length() < 3 || pw.length() > 32) { r->send(400, "text/plain", "wachtwoord: 3 tot 32 tekens"); return; }
+    if (pw != pw2) { r->send(400, "text/plain", "de twee wachtwoorden zijn niet gelijk"); return; }
+    setLogin(true, pw.c_str());
+    AsyncWebServerResponse* resp = r->beginResponse(200, "text/plain", "inlogwachtwoord staat aan");
+    sessIssue(resp);   // this phone stays signed in
+    r->send(resp);
+  });
+  server.on("/api/lreset", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyCross(r)) return;
+    if (!lreset_open) { r->send(403, "text/plain", "nee"); return; }
+    setLogin(false, "");
+    r->send(200, "text/plain", "ok");
+  });
+
   server.on("/api/log", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
     uint32_t after = r->hasParam("after") ? (uint32_t)strtoul(r->getParam("after")->value().c_str(), NULL, 10) : 0;
     const uint32_t MAXN = 3072;
@@ -1818,6 +2685,7 @@ static void setupWeb() {
 
   // the RX log: packets received after number `after`, oldest first (at most the last RX_N)
   server.on("/api/rx", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
     uint32_t after = r->hasParam("after") ? strtoul(r->getParam("after")->value().c_str(), NULL, 10) : 0;
     AsyncResponseStream* out = r->beginResponseStream("application/json");
@@ -1843,7 +2711,45 @@ static void setupWeb() {
     r->send(out);
   });
 
+  server.on("/api/hops", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyRead(r)) return;
+    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    AsyncResponseStream* out = r->beginResponseStream("application/json");
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    out->printf("{\"d\":%u,\"h\":[", (unsigned)hs_direct);
+    bool first = true;
+    for (int i = 0; i < HS_MAX; i++) {
+      const HopStat& e = hs_tab[i];
+      if (!e.sz) continue;
+      int matches = 0;
+      const RepName* f = NULL;
+      for (int k = 0; k < REP_MAX; k++)
+        if (reps[k].used && memcmp(reps[k].key, e.h, e.sz) == 0) { if (!f) f = &reps[k]; matches++; }
+      if (!first) out->print(",");
+      first = false;
+      out->printf("{\"h\":\"%s\",\"r\":%u,\"e\":%u,\"s\":%d", hexStr(e.h, e.sz).c_str(), e.heard, e.echo, (int)e.snr);
+      if (f) out->printf(",\"n\":\"%s\",\"a\":%d", jsonEsc(f->name).c_str(), matches > 1 ? 1 : 0);
+      if (f && matches == 1) out->printf(",\"k\":\"%s\"", hexStr(f->key, 4).c_str());   // the same repeater heard with a 1, 2 or 3 byte hash is one row
+      out->print("}");
+    }
+    xSemaphoreGive(mtx);
+    out->print("]}");
+    r->send(out);
+  });
+
+  server.on("/api/hops", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyCross(r)) return;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    memset(hs_tab, 0, sizeof(hs_tab));
+    hs_direct = 0;
+    xSemaphoreGive(mtx);
+    r->send(200, "text/plain", "ok\n");
+  });
+
   server.on("/api/cmd", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (!r->hasParam("c", true)) { r->send(400, "text/plain", "geen opdracht\n"); return; }
     String c = r->getParam("c", true)->value();
@@ -1853,11 +2759,119 @@ static void setupWeb() {
     r->send(resp);
   });
 
+  // repeater management for the page: POST asks (op = ping | login | status | cmd, k = key, a = password or command),
+  // GET gives the state: st 0 nothing, 1 busy, 2 answer, 3 failed. Never waits: the answer is fetched by asking again.
+  server.on("/api/rpt", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyCross(r)) return;
+    if (!r->hasParam("op", true) || !r->hasParam("k", true)) { r->send(400, "text/plain", "onvolledig\n"); return; }
+    String op = r->getParam("op", true)->value(), k = r->getParam("k", true)->value();
+    String a = r->hasParam("a", true) ? r->getParam("a", true)->value() : String("");
+    if (op == "login" && r->hasParam("s", true) && r->getParam("s", true)->value() == "1") {   // log in with the password kept on the node
+      if (!hexKey64(k) || !rpPwGet(k, a)) { r->send(409, "application/json", "{\"err\":\"geen bewaard wachtwoord\"}"); return; }
+    }
+    if (op.length() > 6 || k.length() != 64 || a.length() > 80) { r->send(400, "text/plain", "ongeldig\n"); return; }
+    if (!rpt_req && !rpt_wait) {   // optional route: v = 2, 4, 6 or 8 hex characters (1 to 4 repeaters), empty = automatic
+      String v = r->hasParam("v", true) ? r->getParam("v", true)->value() : String("");
+      uint8_t vn = 0, vb[4];
+      bool vok = v.length() <= 8 && !(v.length() & 1);
+      for (unsigned i = 0; vok && i < v.length(); i += 2) {
+        char h[3] = { v[i], v[i + 1], 0 };
+        char* e = NULL;
+        long x = strtol(h, &e, 16);
+        if (*e) vok = false; else vb[vn++] = (uint8_t)x;
+      }
+      if (!vok) { r->send(400, "text/plain", "ongeldige route\n"); return; }
+      memcpy(rpt_via, vb, vn);
+      rpt_via_n = vn;
+    }
+    String res = rptCmd(op + " " + k + (a.length() ? " " + a : String("")));
+    AsyncWebServerResponse* resp;
+    if (res.startsWith("verstuurd")) resp = r->beginResponse(200, "application/json", "{\"ok\":1}");
+    else resp = r->beginResponse(409, "application/json", "{\"err\":\"" + jsonEsc(res.c_str()) + "\"}");
+    resp->addHeader("Cache-Control", "no-store");
+    r->send(resp);
+  });
+
+  server.on("/api/rptpw", HTTP_POST, [](AsyncWebServerRequest* r) {   // keep (or forget, with an empty pw) a repeater password on the node
+    if (denyAuth(r)) return;
+    if (denyCross(r)) return;
+    if (denyLocked(r)) return;
+    if (!r->hasParam("k", true)) { r->send(400, "text/plain", "onvolledig\n"); return; }
+    String k = r->getParam("k", true)->value();
+    String pw = r->hasParam("pw", true) ? r->getParam("pw", true)->value() : String("");
+    if (!hexKey64(k) || pw.length() > 60 || pw.indexOf('\n') >= 0 || pw.indexOf('\r') >= 0) { r->send(400, "text/plain", "ongeldig\n"); return; }
+    k.toLowerCase();
+    rpPwPut(k, pw);
+    r->send(200, "text/plain", "ok\n");
+  });
+
+  server.on("/api/rptpw", HTTP_GET, [](AsyncWebServerRequest* r) {   // which repeaters have a kept password (first 8 characters of the key), never the password
+    if (denyAuth(r)) return;
+    if (denyRead(r)) return;
+    String t = rpPwRead(), j = "[";
+    int pos = 0;
+    while (pos < (int)t.length()) {
+      int e = t.indexOf('\n', pos);
+      if (e < 0) e = t.length();
+      if (e - pos > 65) { if (j.length() > 1) j += ','; j += "\"" + t.substring(pos, pos + 8) + "\""; }
+      pos = e + 1;
+    }
+    j += "]";
+    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", j);
+    resp->addHeader("Cache-Control", "no-store");
+    r->send(resp);
+  });
+
+  server.on("/api/rpt", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyRead(r)) return;
+    last_web = millis();
+    char b[1200];
+    uint8_t st = rpt_state, op = rpt_op;
+    int n = snprintf(b, sizeof(b), "{\"st\":%u,\"op\":%u,\"k\":\"%s\"", st, op, hexStr(rpt_key, 4).c_str());
+    if (st == 2 && op == 1) n += snprintf(b + n, sizeof(b) - n, ",\"so\":%.1f,\"sb\":%.1f,\"ms\":%u", rpt_snr_out, rpt_snr_back, (unsigned)rpt_ms);
+    if (st == 2 && op == 2) n += snprintf(b + n, sizeof(b) - n, ",\"role\":%u,\"fw\":%u", rpt_role, rpt_fwl);
+    if (st == 2 && op == 3) {
+      const RptStats& t = rpt_stats;
+      n += snprintf(b + n, sizeof(b) - n, ",\"role\":%u,\"fw\":%u,\"s\":{\"up\":%u,\"mv\":%u,\"nf\":%d,\"q\":%u,\"rx\":%u,\"tx\":%u,\"sd\":%u,\"sf\":%u,\"rd\":%u,\"rf\":%u,\"dd\":%u,\"df\":%u,\"txa\":%u,\"rxa\":%u,\"er\":%u,\"ev\":%u,\"rssi\":%d,\"snr\":%.1f}",
+        rpt_role, rpt_fwl, (unsigned)t.up_secs, (unsigned)t.batt_mv, (int)t.noise_floor, (unsigned)t.tx_queue, (unsigned)t.n_recv, (unsigned)t.n_sent,
+        (unsigned)t.sent_direct, (unsigned)t.sent_flood, (unsigned)t.recv_direct, (unsigned)t.recv_flood, (unsigned)t.dup_direct, (unsigned)t.dup_flood,
+        (unsigned)t.air_secs, (unsigned)t.rx_air_secs, (unsigned)t.n_recv_errors, (unsigned)t.err_events, (int)t.last_rssi, t.last_snr / 4.0f);
+    }
+    if (st == 2 && op == 4) {
+      String e;
+      xSemaphoreTake(mtx, portMAX_DELAY);
+      e = String(rpt_txt);
+      xSemaphoreGive(mtx);
+      n += snprintf(b + n, sizeof(b) - n, ",\"txt\":\"%s\"", jsonEsc(e.c_str()).c_str());
+    }
+    if (st == 2 && op == 5) {
+      n += snprintf(b + n, sizeof(b) - n, ",\"tot\":%u,\"off\":%u,\"nb\":[", (unsigned)rpt_nb_total, (unsigned)rpt_nb_off);
+      for (int i = 0; i < rpt_nb_n && n < (int)sizeof(b) - 60; i++)
+        n += snprintf(b + n, sizeof(b) - n, "%s[\"%02x%02x%02x%02x\",%u,%d]", i ? "," : "", rpt_nb_id[i][0], rpt_nb_id[i][1], rpt_nb_id[i][2], rpt_nb_id[i][3], (unsigned)rpt_nb_ago[i], (int)rpt_nb_snr[i]);
+      n += snprintf(b + n, sizeof(b) - n, "]");
+    }
+    if (st == 3) {
+      String e;
+      xSemaphoreTake(mtx, portMAX_DELAY);
+      e = String(rpt_out);
+      xSemaphoreGive(mtx);
+      e.trim();
+      n += snprintf(b + n, sizeof(b) - n, ",\"err\":\"%s\"", jsonEsc(e.substring(0, 120).c_str()).c_str());
+    }
+    snprintf(b + n, sizeof(b) - n, "}");
+    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", b);
+    resp->addHeader("Cache-Control", "no-store");
+    r->send(resp);
+  });
+
   server.on("/api/state", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     last_web = millis();
     char id[9];
     snprintf(id, sizeof(id), "%02x%02x%02x%02x", the_mesh.myPubKey()[0], the_mesh.myPubKey()[1], the_mesh.myPubKey()[2], the_mesh.myPubKey()[3]);
-    String ip = ap_mode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+    String ip = (ap_mode || fb_ap) ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
     String j;
     j.reserve(1300 + net_list.length());
     j += "{";
@@ -1873,11 +2887,13 @@ static void setupWeb() {
     j += "\"wr\":" + String((!ap_mode && WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0) + ",";
     if (lora_rx_ms) j += "\"lr\":" + String((int)lora_rssi) + ",\"ls\":" + String(lora_snr, 1) + ",\"la\":" + String((unsigned)((millis() - lora_rx_ms) / 1000)) + ",";
     j += "\"id\":\"" + String(id) + "\",\"ip\":\"" + ip + "\",";
+    j += "\"ph\":" + String(path_hash_bytes) + ",";
+    j += "\"tx\":" + String((int)tx_dbm) + ",\"cad\":" + String(cad_on ? "true" : "false") + ",\"xs\":" + String(cross_read ? "true" : "false") + ",\"lo\":" + String(lock_on ? "true" : "false") + ",\"li\":" + String(login_on ? "true" : "false") + ",";
     j += "\"ar\":" + String(retry_prefs.on ? "true" : "false") + ",\"lk\":" + String(isLocked() ? "true" : "false") + ",";
     j += "\"up\":" + String((unsigned)(millis() / 1000)) + ",";
     j += "\"gv\":\"" FIRMWARE_VER_TEXT "\",";
     j += "\"gc\":\"" GIT_COMMIT "\",\"gb\":" + String((unsigned long)BUILD_EPOCH) + ",";
-    j += "\"ht\":" + String((unsigned)ESP.getHeapSize()) + ",\"hf\":" + String((unsigned)ESP.getFreeHeap()) + ",";
+    j += "\"ht\":" + String((unsigned)ESP.getHeapSize()) + ",\"hf\":" + String((unsigned)ESP.getFreeHeap()) + ",\"hm\":" + String((unsigned)ESP.getMinFreeHeap()) + ",";
     j += "\"c1\":" + String((int)(cpu_avg[0] * 10)) + ",\"c5\":" + String((int)(cpu_avg[1] * 10)) + ",\"c15\":" + String((int)(cpu_avg[2] * 10)) + ",\"fw\":" + String(flashFwTenths()) + ",\"fs\":" + String(flashFsTenths()) + ",\"fsk\":" + String((unsigned)(SPIFFS.usedBytes() / 1024)) + ",\"k0\":" + String((int)(cpu_core[0] * 10)) + ",\"k1\":" + String((int)(cpu_core[1] * 10)) + ",";
     j += "\"pk\":[";   // names of the private channels (never their keys)
     xSemaphoreTake(mtx, portMAX_DELAY);
@@ -1890,6 +2906,7 @@ static void setupWeb() {
   });
 
   server.on("/api/messages", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyRead(r)) return;
     last_web = millis();
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
@@ -1958,6 +2975,7 @@ static void setupWeb() {
 
   // details of one message: text, receive path (repeaters) or the repeated copies of our own message
   server.on("/api/msg", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyRead(r)) return;
     uint32_t id = r->hasParam("i") ? strtoul(r->getParam("i")->value().c_str(), NULL, 10) : 0;
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
@@ -1982,15 +3000,18 @@ static void setupWeb() {
     j += ",\"x\":\"" + jsonEsc(m.text) + "\"";
     j += ",\"p\":" + pathJson(m.plen, m.path);
     j += ",\"e\":[";
-    if (m.kind == 1) {
-      for (int i = 0; i < 8; i++) {
-        if (echoes[i].id != id) continue;
-        for (int k = 0; k < echoes[i].n; k++) {
-          const EchoRec& e = echoes[i].e[k];
-          if (k) j += ",";
-          j += "{\"h\":" + String(e.plen & 63) + ",\"snr\":" + String(e.snr / 4.0f, 1) + ",\"p\":" + pathJson(e.plen, e.path) + "}";
-        }
-        break;
+    {
+      const EchoRec* cp = NULL;   // own message: the repeated copies we heard back; received message: every copy that reached us
+      uint8_t cn = 0;
+      if (m.kind == 1) {
+        for (int i = 0; i < 8; i++) if (echoes[i].id == id) { cp = echoes[i].e; cn = echoes[i].n; break; }
+      } else if (m.kind == 0) {
+        for (int i = 0; i < RXC_N; i++) if (rxc[i].id == id && rxc[i].n) { cp = rxc[i].e; cn = rxc[i].n; break; }
+      }
+      for (int k = 0; k < cn; k++) {
+        const EchoRec& e = cp[k];
+        if (k) j += ",";
+        j += "{\"h\":" + String(e.plen & 63) + ",\"snr\":" + String(e.snr / 4.0f, 1) + ",\"p\":" + pathJson(e.plen, e.path) + "}";
       }
     }
     j += "]}";
@@ -2000,6 +3021,7 @@ static void setupWeb() {
 
   // identity: show the keys, or replace the identity with a backup (private key, 128 hex characters)
   server.on("/api/id/export", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
     uint8_t prv[64];
@@ -2011,6 +3033,7 @@ static void setupWeb() {
     r->send(resp);
   });
   server.on("/api/id/import", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
     String k = param(r, "k");
@@ -2035,6 +3058,7 @@ static void setupWeb() {
 
   // favourite channels to listen to and store in the background (comma separated)
   server.on("/api/store", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
     String ch = param(r, "ch");
@@ -2048,6 +3072,7 @@ static void setupWeb() {
 
   // switch channel and/or region scope on the fly (no restart)
   server.on("/api/switch", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     bool lk = isLocked();                       // locked: only names the node already knows
     if (!lk && lock_on) unlock_until = (millis() + UNLOCK_SECS * 1000UL) | 1;
@@ -2074,6 +3099,7 @@ static void setupWeb() {
   // private channels (the lock in the channel list): set, make or remove the key of a channel.
   // k = 32 hex characters, "new" (the node makes one) or empty (remove: the channel is open again). The answer is the key.
   server.on("/api/key", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
     char nm[24];
@@ -2107,6 +3133,7 @@ static void setupWeb() {
   });
   // the key of a private channel (empty answer: the channel is not private). A POST, so another website cannot read it.
   server.on("/api/keyget", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
     char nm[24];
@@ -2123,6 +3150,7 @@ static void setupWeb() {
 
   // channels / regions recognised on the radio (counts since the names were added to the watch list)
   server.on("/api/seen", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
     String j;
     j.reserve(1500);
@@ -2148,6 +3176,7 @@ static void setupWeb() {
 
   // names the page wants recognised (comma separated)
   server.on("/api/watch", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     String ch = param(r, "ch"), rg = param(r, "rg");
     if (ch.length() > 900 || rg.length() > 900) { r->send(400, "text/plain", "te lang"); return; }
@@ -2158,12 +3187,14 @@ static void setupWeb() {
 
   // favourites: the page keeps a small JSON blob here (shared between your devices)
   server.on("/api/favs", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     File f = SPIFFS.open("/favs.json", "r");
     String v = "{}";
     if (f) { v = f.readString(); f.close(); }
     r->send(200, "application/json", v);
   });
   server.on("/api/favs", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     String v = param(r, "v");
     if (v.length() == 0 || v.length() > 3000) { r->send(400, "text/plain", "ongeldig"); return; }
@@ -2185,10 +3216,68 @@ static void setupWeb() {
     r->send(200, "text/plain", "ok");
   });
 
+  // push naar je telefoon (ntfy): leeg en uit tot je zelf een server en topic invult
+  server.on("/api/push", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyRead(r)) return;
+    String j = String("{\"on\":") + (push_on ? 1 : 0) + ",\"s\":\"" + jsonEsc(push_srv) + "\",\"t\":\"" + jsonEsc(push_top) + "\",\"r\":\"" + push_res + "\",\"g\":{";
+    File f = SPIFFS.open(PUSHG_FILE, "r");
+    if (f) {
+      bool comma = false;
+      while (f.available()) {
+        String l = f.readStringUntil('\n');
+        l.trim();
+        if (l.length() > 2 && l[1] == ' ') {
+          if (comma) j += ",";
+          comma = true;
+          j += "\"" + jsonEsc(l.c_str() + 2) + "\":" + String((int)(l[0] - '0'));
+        }
+      }
+      f.close();
+    }
+    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", j + "}}");
+    resp->addHeader("Cache-Control", "no-store");   // an old answer must never be shown
+    r->send(resp);
+  });
+  server.on("/api/push", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyCross(r)) return;
+    if (denyLocked(r)) return;
+    String sv = param(r, "s"), tp = param(r, "t");
+    bool on = param(r, "on") == "1";
+    sv.trim(); tp.trim();
+    if (sv.length() > 60 || tp.length() > 36) { r->send(400, "text/plain", "te lang"); return; }
+    for (unsigned i = 0; i < sv.length(); i++) if ((uint8_t)sv[i] <= 32 || sv[i] == '"' || sv[i] == '\\') { r->send(400, "text/plain", "ongeldig serveradres"); return; }
+    for (unsigned i = 0; i < tp.length(); i++) if (!isalnum((uint8_t)tp[i]) && tp[i] != '_' && tp[i] != '-') { r->send(400, "text/plain", "topic: alleen letters, cijfers, - en _"); return; }
+    if (on && (!sv.length() || !tp.length())) { r->send(400, "text/plain", "vul server en topic in"); return; }
+    if (!pushSave(on, sv, tp)) { r->send(500, "text/plain", "opslaan mislukt"); return; }
+    r->send(200, "text/plain", "ok");
+  });
+  server.on("/api/pushmode", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyCross(r)) return;
+    if (denyLocked(r)) return;
+    String k = param(r, "k"), m = param(r, "m");
+    if (!k.length() || k.length() > 31 || m.length() != 1 || m[0] < '0' || m[0] > '2') { r->send(400, "text/plain", "ongeldig"); return; }
+    for (unsigned i = 0; i < k.length(); i++) if ((uint8_t)k[i] < 32) { r->send(400, "text/plain", "ongeldig"); return; }
+    pushSetMode(k.c_str(), m[0] - '0');
+    r->send(200, "text/plain", "ok");
+  });
+  server.on("/api/pushtest", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyCross(r)) return;
+    if (!push_on) { r->send(400, "text/plain", "zet push aan en vul server en topic in"); return; }
+    if (WiFi.status() != WL_CONNECTED) { r->send(400, "text/plain", "de node heeft geen internet"); return; }
+    push_res[0] = 0;
+    pushSend("Test van MC7580");
+    r->send(200, "text/plain", "ok");
+  });
+
   // auto-repeat settings, applied immediately (no restart)
   // ---- private conversations ----
   // every chat advert heard since boot (name, key, hops, seconds ago); the page saves them on the phone
   server.on("/api/adverts", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyRead(r)) return;
     last_web = millis();
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
@@ -2203,7 +3292,9 @@ static void setupWeb() {
       comma = true;
       out->printf("{\"k\":\"%s\",\"n\":\"", hexStr(heard[i].key, 32).c_str());
       out->print(jsonEsc(heard[i].name));
-      out->printf("\",\"y\":%u,\"h\":%u,\"a\":%u}", heard[i].type, heard[i].hops, (unsigned)((now - heard[i].at) / 1000));
+      out->printf("\",\"y\":%u,\"h\":%u,\"a\":%u", heard[i].type, heard[i].hops, (unsigned)((now - heard[i].at) / 1000));
+      if (heard[i].hasloc) out->printf(",\"la\":%.5f,\"lo\":%.5f", heard[i].lat / 1e6, heard[i].lon / 1e6);
+      out->print("}");
     }
     xSemaphoreGive(mtx);
     out->print("]}");
@@ -2213,6 +3304,7 @@ static void setupWeb() {
   // the conversations: id (8 hex of the key, empty while we still wait for an advert), name, key, number of stored
   // messages, id and time of the last one
   server.on("/api/convs", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyRead(r)) return;
     last_web = millis();
     if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
@@ -2270,6 +3362,7 @@ static void setupWeb() {
   // op=add: n = name, k = key (64 hex) when known; without key the node waits for an advert with that name.
   // op=del: id = the 8 hex characters, or n = name for one that still waits.
   server.on("/api/conv", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
     if (pending_conv) { r->send(429, "text/plain", "even wachten"); return; }
@@ -2337,6 +3430,7 @@ static void setupWeb() {
 
   // a private message: id = the 8 hex characters of the conversation
   server.on("/api/dm", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     String id = param(r, "id");
     String text = param(r, "text");
@@ -2361,12 +3455,14 @@ static void setupWeb() {
     strncpy(pd_text, text.c_str(), sizeof(pd_text) - 1);
     pd_text[sizeof(pd_text) - 1] = 0;
     pd_time = strtoul(param(r, "t").c_str(), NULL, 10);
+    pd_mid = strtoul(param(r, "mid").c_str(), NULL, 10);
     pending_dm = true;
     r->send(200, "text/plain", "ok");
   });
 
   // send our own advert (so people who wait for us get our key)
   server.on("/api/advert", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (pending_adv) { r->send(429, "text/plain", "even wachten"); return; }
     pending_adv = true;
@@ -2374,6 +3470,7 @@ static void setupWeb() {
   });
 
   server.on("/api/retry", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
     retry_prefs.on = param(r, "on").toInt() ? 1 : 0;
@@ -2381,7 +3478,19 @@ static void setupWeb() {
     r->send(200, "text/plain", "ok");
   });
 
+  server.on("/api/hash", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
+    if (denyCross(r)) return;
+    if (denyLocked(r)) return;
+    int v = param(r, "v").toInt();
+    if (v < 1 || v > 3) { r->send(400, "text/plain", "1, 2 of 3\n"); return; }
+    path_hash_bytes = (uint8_t)v;
+    savePathHash();
+    r->send(200, "text/plain", "ok");
+  });
+
   server.on("/api/send", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     String text = param(r, "text");
     text.trim();
@@ -2395,6 +3504,7 @@ static void setupWeb() {
   });
 
   server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (denyCross(r)) return;
     if (denyLocked(r)) return;
     if (pending_save) { r->send(429, "text/plain", "bezig"); return; }
@@ -2452,10 +3562,12 @@ static void setupWeb() {
   // overview of the API pages, handy for diagnosis (also in the README).
   // MUST stay the LAST route: the web server lets "/api" also answer every "/api/..." address that is registered after it.
   server.on("/api", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (denyAuth(r)) return;
     if (r->url() != "/api" && r->url() != "/api/") { r->send(404, "text/plain", "onbekende pagina, zie /api"); return; }   // only the overview itself
     r->send(200, "text/plain; charset=utf-8",
       "MC7580 API (GET: open in de browser; POST: alleen via de pagina)\n"
       "GET  /ping            leeft de node\n"
+      "GET  /api/auth       is inloggen nodig en ben je ingelogd\n"
       "GET  /api/state       status: radio, wifi, naam, groep, versie\n"
       "GET  /api/messages    berichten (?ch=#groep of @id, ?after=nummer)\n"
       "GET  /api/msg         details van een bericht (?i=nummer)\n"
@@ -2463,15 +3575,25 @@ static void setupWeb() {
       "GET  /api/adverts     adverts die de node heeft gehoord (naam, sleutel)\n"
       "GET  /api/convs       gesprekken (directe berichten)\n"
       "GET  /api/favs        favorieten van de pagina\n"
+      "GET  /api/push        push (ntfy): instellingen en stand per groep\n"
       "GET  /api/log         seriele log (?after=positie)\n"
       "GET  /api/rx          ontvangen pakketten (ruwe lijst)\n"
-      "POST /api/send /api/dm /api/conv /api/advert /api/switch /api/store /api/key /api/watch /api/settings /api/retry /api/cmd\n");
+      "POST /api/send /api/dm /api/conv /api/advert /api/switch /api/store /api/key /api/watch /api/settings /api/retry /api/hash /api/cmd\n");
   });
 
   server.onNotFound([](AsyncWebServerRequest* r) {
     DLOG.printf("[mc7580] 404 %s\n", r->url().c_str());
     if (ap_mode) r->redirect("/");   // captive-portal style
     else r->send(404, "text/plain", "niet gevonden");
+  });
+
+  // the page for /update comes first, so it is used instead of the library's own page; the library still takes the upload (POST /update)
+  server.on("/update", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (!authOk(r)) { r->redirect("/"); return; }
+    if (!otaGate(r)) { r->send(403, "text/plain; charset=utf-8", "Vergrendeld: ontgrendel eerst de instellingen in de chat (opdracht unlock <wachtwoord>) en open deze pagina opnieuw."); return; }
+    AsyncWebServerResponse* resp = r->beginResponse_P(200, "text/html", (const uint8_t*)UPDATE_PAGE, sizeof(UPDATE_PAGE) - 1);
+    resp->addHeader("Cache-Control", "no-store");
+    r->send(resp);
   });
 
   asyncOtaGate = otaGate;
@@ -2580,12 +3702,100 @@ static void retryTick() {
   }
 }
 
+// ---- emergency network: the saved wifi is gone (router/power cut) -> open network "MC7580" so the node stays reachable.
+// Only with a login password set (the page is then locked). The node scans for the saved network every 2 minutes
+// (never while a phone is connected to the emergency network) and goes back to it as soon as it is seen.
+static uint32_t fb_lost = 0, fb_scan = 0, fb_try = 0;
+static bool fb_scanning = false;
+
+static void fbStart() {
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false, false);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(FB_SSID);
+  fb_ap = true;
+  fb_scanning = false;
+  fb_scan = millis();
+  fb_try = 0;
+  DLOG.printf("wifi weg: noodnetwerk %s op %s\n", FB_SSID, WiFi.softAPIP().toString().c_str());
+}
+
+static void fbStop(bool connected) {
+  fb_ap = false;
+  fb_scanning = false;
+  fb_lost = 0;
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);
+  if (connected) {
+    configTime(0, 0, "ntppool1.time.nl", "ntppool2.time.nl", "nl.pool.ntp.org");
+    MDNS.end();
+    MDNS.begin("mc7580");
+    DLOG.println("wifi terug: noodnetwerk uit");
+  } else {
+    WiFi.begin(prefs.ssid, prefs.pass);   // no open network any more (login password off): try the saved wifi again
+  }
+}
+
+static void fbTick() {
+  if (ap_mode || !prefs.ssid[0]) return;
+  uint32_t now = millis();
+  static uint32_t last = 0;
+  if (now - last < 500) return;   // twice a second is plenty
+  last = now;
+  if (WiFi.status() == WL_CONNECTED) {
+    fb_lost = 0;
+    if (fb_ap) fbStop(true);
+    return;
+  }
+  if (!login_on) {                       // no password: no open network
+    if (fb_ap) fbStop(false);
+    return;
+  }
+  if (!fb_ap) {
+    if (!fb_lost) fb_lost = now ? now : 1;
+    else if (now - fb_lost > 60000) fbStart();
+    return;
+  }
+  if (fb_scanning) {
+    int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING) return;
+    fb_scanning = false;
+    bool found = false;
+    for (int i = 0; i < n; i++) if (WiFi.SSID(i) == prefs.ssid) { found = true; break; }
+    WiFi.scanDelete();
+    if (found && WiFi.softAPgetStationNum() == 0) {
+      DLOG.println("wifi gezien: verbinden");
+      WiFi.begin(prefs.ssid, prefs.pass);
+      fb_try = now ? now : 1;
+    }
+    return;
+  }
+  if (fb_try && now - fb_try < 25000) return;   // still trying to connect
+  if (now - fb_scan > 120000 && WiFi.softAPgetStationNum() == 0) {
+    fb_scan = now;
+    WiFi.scanNetworks(true);
+    fb_scanning = true;
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   esp_register_freertos_idle_hook_for_cpu(idleHook0, 0);
   esp_register_freertos_idle_hook_for_cpu(idleHook1, 1);
   cpuCalibrate(300);   // 0.3 s of a quiet system = the 100 % idle reference
   DLOG.println("\n[mc7580] booting " FIRMWARE_VER_TEXT " " GIT_COMMIT);
+  {
+    esp_reset_reason_t rr = esp_reset_reason();
+    const char* rn = rr == ESP_RST_POWERON ? "stroom aan" : rr == ESP_RST_SW ? "software-herstart" : rr == ESP_RST_PANIC ? "CRASH (panic)" :
+                     rr == ESP_RST_INT_WDT ? "CRASH (interrupt-watchdog)" : rr == ESP_RST_TASK_WDT ? "CRASH (taak-watchdog)" : rr == ESP_RST_WDT ? "CRASH (watchdog)" :
+                     rr == ESP_RST_BROWNOUT ? "spanning te laag (brownout)" : rr == ESP_RST_EXT ? "reset-knop" : rr == ESP_RST_DEEPSLEEP ? "deep sleep" : "onbekend";
+    DLOG.printf("[mc7580] herstart door: %s (code %d)\n", rn, (int)rr);
+    if ((rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) && crumb_magic == 0xC0FFEE42)
+      DLOG.printf("[mc7580] laatste repeaterstap voor de crash: %u (1 start, 2 contact wisselen, 3 versturen, 4 wachten, 5 antwoord verwerken)\n", (unsigned)crumb_step);
+    crumb_magic = 0;
+  }
   mtx = xSemaphoreCreateMutex();
 
   board.begin();
@@ -2594,12 +3804,15 @@ void setup() {
 
   SPIFFS.begin(true);
   loadPrefs();
+  pushLoad();
   loadReps();
   loadConvs();
   loadRetryPrefs();
+  loadPathHash();
   loadStore();
   loadKeys();
   loadLock();
+  loadLogin();
 
   the_mesh.begin(SPIFFS, prefs);
   the_mesh.dmApplyContacts();
@@ -2619,6 +3832,7 @@ void setup() {
   oledInit();
   if (prefs.ssid[0]) oledDraw();   // "verbinden met ..." while the (blocking) wifi start-up runs
   startWifi();
+  if (ap_mode && prefs.ssid[0] && login_on) { ap_mode = false; fbStart(); }   // wifi was not found at start: emergency network instead of the setup network
   oled_ready = true;
   oledDraw();
   setupWeb();
@@ -2626,7 +3840,9 @@ void setup() {
 }
 
 void loop() {
+  if (lreset_open && millis() > 300000UL) lreset_open = false;
   the_mesh.loop();
+  fbTick();
   rtc_clock.tick();
   cpuTick();
   oledTick();
@@ -2637,9 +3853,9 @@ void loop() {
   if (millis() - last_beat > 10000) {
     last_beat = millis();
     DLOG.printf("[mc7580] up=%us mode=%s ip=%s clients=%d heap=%u min=%u msgs=%u\n", (unsigned)(millis() / 1000),
-                  ap_mode ? "AP" : "wifi",
-                  (ap_mode ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(),
-                  ap_mode ? (int)WiFi.softAPgetStationNum() : (WiFi.status() == WL_CONNECTED ? 1 : 0),
+                  fb_ap ? "noodnet" : ap_mode ? "AP" : "wifi",
+                  ((ap_mode || fb_ap) ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(),
+                  (ap_mode || fb_ap) ? (int)WiFi.softAPgetStationNum() : (WiFi.status() == WL_CONNECTED ? 1 : 0),
                   (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)(next_id - 1));
   }
 
@@ -2714,7 +3930,7 @@ void loop() {
 
   if (pending_dm) {
     if (!ntp_ok && pd_time > 1700000000) rtc_clock.setCurrentTime(pd_time);
-    the_mesh.dmSend(pd_key, pd_text, rtc_clock.getCurrentTime());
+    the_mesh.dmSend(pd_key, pd_text, rtc_clock.getCurrentTime(), pd_mid);
     pending_dm = false;
   }
   if (pending_adv) {
@@ -2722,6 +3938,7 @@ void loop() {
     pending_adv = false;
   }
   the_mesh.dmTick();
+  the_mesh.rptTick();
   if (convs_dirty) { convs_dirty = false; saveConvs(); }
 
   retryTick();

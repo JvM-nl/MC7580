@@ -1,5 +1,7 @@
 # MC7580: de code uitgelegd
 
+**Nederlands** · [English](CODE.en.md)
+
 Dit document legt uit **wat** de code doet, **hoe** het in elkaar zit en **waarom** het zo is gebouwd. Het is bedoeld voor wie de code wil lezen, aanpassen of uitbreiden. Wil je alleen weten hoe je de node gebruikt of flasht? Zie de [README](README.md) en [TECHNISCH.md](TECHNISCH.md).
 
 Regelnummers wisselen per versie. Daarom noem ik functies en constanten bij hun naam: zoek ze met je editor.
@@ -44,6 +46,7 @@ De node is bewust **dom en zuinig**: hij bewaart zo weinig mogelijk en de telefo
 |---|---|
 | `app/main.cpp` | Alle firmware van MC7580: configuratie, opslag, de mesh-klasse, de webroutes, het display, de lock, `setup()` en `loop()` |
 | `app/web_page.h` | De hele webpagina (HTML, CSS en JavaScript) als één C++ raw string `WEB_PAGE` |
+| `app/update_page.h` | De pagina op `/update` (kiezen, uploaden, wachten tot de node terug is) als raw string `UPDATE_PAGE` |
 | `app/icon.h` | Het logo (180×180 PNG) als bytes, voor het beginscherm van de telefoon |
 | `src/` | De MeshCore-kern (`Mesh`, `Dispatcher`, `Packet`, `Identity`) en `src/helpers/` (onder meer `BaseChatMesh`, de radio-aansturing, `IdentityStore`) |
 | `variants/heltec_v3/` | Pinnen en radio-instellingen van de Heltec V3 (`target.h`) |
@@ -53,9 +56,9 @@ De node is bewust **dom en zuinig**: hij bewaart zo weinig mogelijk en de telefo
 | `scripts/progname.py` | Zet de bestandsnaam `MC7580` en voegt de git-commit en bouwtijd toe als `GIT_COMMIT` en `BUILD_EPOCH` |
 | `scripts/merge-bin.py` | Maakt `MC7580-merged.bin` (bootloader + partities + app in één bestand voor adres `0x0`) |
 | `.github/workflows/build.yml` | Bouwt met PlatformIO op GitHub en maakt bij een tag een release |
-| `README.md`, `TECHNISCH.md`, `CODE.md`, `docs/` | Documentatie en voorbeeldschermen |
+| `README.md`, `TECHNISCH.md`, `CODE.md` (elk ook als `.en.md`), `docs/` | Documentatie (Nederlands en Engels) en voorbeeldschermen |
 
-De build pakt van `app/` alleen `main.cpp` (zie `build_src_filter` in `platformio.ini`); `web_page.h` en `icon.h` komen mee via `#include`.
+De build pakt van `app/` alleen `main.cpp` (zie `build_src_filter` in `platformio.ini`); `web_page.h`, `update_page.h` en `icon.h` komen mee via `#include`.
 
 **Waarom één bestand voor de pagina?** De pagina staat in het programma zelf en wordt direct uit het flashgeheugen verstuurd. Geen bestandssysteem, geen losse bestanden die uit de pas kunnen lopen, en geen enkel verzoek naar internet.
 
@@ -127,6 +130,7 @@ Binnen één klasse gaat het oudste van **alle** groepen weg, zodat een rustige 
 
 ### Bezorgstatus en echo's
 Een eigen bericht heeft `state`: 0 in de wachtrij, 1 verzonden, 2 teruggehoord via een repeater (of bij een privébericht: bevestigd). `echoes[]` bewaart tot vier gehoorde kopieën van de laatste acht eigen berichten, met hun pad en SNR, voor het detailscherm.
+Ontvangen berichten krijgen hetzelfde via `rxc[]`: `logRx` (dus vóór het filteren van dubbelen) bewaart per pakkethash tot vier kopieën met pad en SNR (alleen groeps- en privéberichten, 12 plekken, ongeveer 3,4 kB RAM; pakketten van kanalen die we niet hebben worden nooit gekoppeld en overschrijven alleen niet-gekoppelde plekken, zodat de kopieën van de laatste ongeveer elf getoonde berichten bewaard blijven). Zodra het bericht is opgeslagen koppelt `rxcLink()` de plek aan het bericht-id; `/api/msg` geeft ze als `e` terug, net als bij eigen berichten.
 
 ### Auto-herhalen (`RetrySlot`, `retryTick`)
 Hoort niemand je bericht terug via een repeater, dan verstuurt de node het opnieuw: maximaal `RETRY_MAX` (3) keer, met `RETRY_SECS` (5) seconden wachten ná elke echte verzending. Het opnieuw versturen krijgt een nieuwe tijdstempel en dus een nieuwe pakket-hash; anders zouden repeaters het als dubbel weggooien. Aan of uit via `retry_prefs.on` (standaard uit; schakelaar in de instellingen).
@@ -145,8 +149,11 @@ De mesh heeft `MAX_GROUP_CHANNELS` plekken. Plek 0 is de groep waarop je verstuu
 ### Kijklijsten en "gehoord"-tellers (`Watch`, `watchRx`)
 Een node kan een groep waarvan hij de sleutel niet kent niet lezen, maar wel **herkennen**: een groepspakket begint met een hash van één byte van de sleutel. `wch[]` telt per bekende naam hoeveel pakketten daarbij passen; `w_other_ch` telt de rest. Bij regio's werkt het met de transportcode (zie hieronder) in `wrg[]`. De pagina vraagt dit op via `/api/seen` en toont "n berichten gehoord", ook voor groepen die je niet volgt. Het is **tellen, niet meelezen**.
 
+### De ontvangststatistiek (`hs_tab[24]`)
+Per repeater twee tellers, bijgehouden in `hopStat()` vanuit `logRx` (dus vóór het filteren van dubbele pakketten): `heard` telt de pakketten die via die repeater bij ons kwamen, `echo` telt de kopieën van onze eigen berichten die hij herhaalde. De repeater is de **laatste** hop van het pad van een flood-pakket, de enige die we echt rechtstreeks horen. Een pakket zonder pad komt rechtstreeks van de zender en telt in `hs_direct`. Directe pakketten (route direct) tellen niet mee: hun pad is de weg die nog te gaan is. Een nieuwe repeater neemt een lege plek of vervangt die met de laagste som. De tellers staan in het RAM en beginnen na een herstart opnieuw. `GET /api/hops` geeft ze met de naam erbij (zoeken in `reps`, zoals `pathJson`); de pagina rekent de procenten uit (`stPoll`). Andere nodes gebruiken een andere pad-hashgrootte, dus dezelfde repeater komt binnen als 1, 2 of 3 bytes en staat dan in meerdere slots. Is de naam bekend, dan geeft de node ook de sleutel (`k`) mee en voegt `stMerge` die rijen samen. Een onbekende repeater kan daardoor nog twee keer voorkomen.
+
 ### De RX-log (`rxlog[40]`)
-Een ringbuffer met de laatste 40 ontvangen pakketten en hun koptekst-details (type, route, pad, SNR). Dit voedt het tabblad RX-log in de console. `rx_seq` telt door; record `n` staat in slot `(n-1) % RX_N`, zodat de pagina precies kan vragen "alles na nummer x".
+Een ringbuffer met de laatste 40 ontvangen pakketten en hun koptekst-details (type, route, pad, SNR). Dit voedt het scherm RX-log in de console. `rx_seq` telt door; record `n` staat in slot `(n-1) % RX_N`, zodat de pagina precies kan vragen "alles na nummer x".
 
 ### Kanaalbelasting (`air_ms`, `airAdd`)
 Elk ontvangen pakket telt zijn geschatte zendtijd (airtime) op in een emmer per seconde, over de laatste minuut. `airLoadTenths()` maakt daar een percentage van, dat de pagina als dun lijntje onder de statusbalk toont.
@@ -166,7 +173,7 @@ Elk ontvangen pakket telt zijn geschatte zendtijd (airtime) op in een emmer per 
 | `logTx` | Een pakket heeft de radio echt verlaten: status "verzonden" en de wachttijd voor auto-herhalen start |
 | `logRxRaw` | Eerste, ruwe ontvangst: signaalsterkte en airtime bijwerken |
 | `logRx` | Elk ontvangen pakket, vóór het filteren op dubbelen: komt het eigen bericht terug, dan heeft een repeater het doorgestuurd (status "teruggehoord"); anders de kijklijsten bijwerken |
-| `sendFloodScoped` / `floodOut` | **Alles** wat de node uitzendt gaat als flood met 2-byte padhashes, en met de transportcode van de gekozen regio als er een is |
+| `sendFloodScoped` / `floodOut` | **Alles** wat de node uitzendt gaat als flood met padhashes van `path_hash_bytes` bytes (standaard 2), en met de transportcode van de gekozen regio als er een is |
 | `getCADEnabled` | "Luisteren voor zenden" aan of uit (console: `set cad on`) |
 
 **Pakketten volgen (`tracks[16]`, `findTrack`).** Na het versturen onthoudt `trackLast()` de hash van het pakket bij het bericht-id. Zo herkent `logTx` wanneer het pakket de lucht in gaat en `logRx` wanneer een repeater het terugstuurt.
@@ -187,8 +194,25 @@ Hier zit het meeste werk. De gedachte: een privébericht heeft de **publieke sle
 
 Berichten van privégesprekken staan alleen in RAM op de node. De telefoon houdt ze bij (de nieuwste 120 per gesprek).
 
+### Pad-hashgrootte (`path_hash_bytes`)
+Het aantal bytes per repeater in het pad van een flood: 1, 2 of 3. `PATH_HASH_BYTES` (2) is alleen de standaard. De waarde staat in `/pathhash` (twee bytes: een vaste markering en de waarde) en is een eigen bestand, zodat het wijzigen van `WebPrefs` niet het wifi-wachtwoord wist. `floodOut` geeft de waarde aan `sendFlood`; de Mesh-klasse weigert alles buiten 1 tot 3. `POST /api/hash` met `v=1|2|3` zet hem, `GET /api/state` geeft hem terug als `ph`. De ping naar een repeater is een trace-pakket en heeft zijn eigen grootte (`rpt_psz`).
+
+### Repeaters beheren (`rpt_*`, `rptTick`)
+De node doet voor de pagina wat de officiële MeshCore-app voor een repeater doet. Alles volgt **regel 1**: de webroute zet een vlag, `loop()` roept `the_mesh.rptTick()` aan en praat met de mesh.
+
+- **Aanvraag.** `POST /api/rpt` met `op` = `ping`, `login`, `status`, `cmd` of `nb`, de sleutel van de repeater (`k`, 64 hex), een argument (`a`) en een eventuele route (`v`, 2 tot 8 hex-tekens: 1 tot 4 repeaters). Er loopt hooguit één aanvraag tegelijk; is er nog één bezig, dan antwoordt de route met 409 en een foutmelding. De pagina kiest in de praktijk één repeater als route; de firmware accepteert er tot vier.
+- **Antwoord.** De pagina vraagt `GET /api/rpt` tot `st` 2 (antwoord) of 3 (mislukt) is. Een antwoord heeft de soort (`op`), de repeater (`k`, 8 hex) en bijvoorbeeld de statuswaarden (`s`, met `ev` voor de meldingen), de buren (`nb`, `tot`) of de tekst van een opdracht (`txt`). De pagina kijkt eerst na 350 ms en daarna elke 500 ms.
+- **Eén repeater als contact.** `rptTick` maakt van de repeater tijdelijk een contact (`ADV_TYPE_REPEATER`, zonder pad). Een andere repeater vervangt hem. Zo gebruiken we de `sendLogin`, `sendRequest` en `sendCommandData` van `BaseChatMesh`, en neemt de mesh de afhandeling van versleuteling, ACK's en pad over.
+- **Inloggen volgt vanzelf.** Vraagt de pagina status of buren en is de node niet ingelogd, dan stuurt `rptTick` eerst een login (`rpt_chain` onthoudt wat daarna moet) en daarna de vraag.
+- **Pad bewaren.** Het geleerde pad blijft in het contact staan, dus na het eerste antwoord gaat alles direct. Een handmatige route (`rpt_via`, 1 byte per hop) wordt bij een volgende aanvraag zonder route weer gewist (`rpt_via_set`). Komt er geen antwoord (`rpt_deadline`: geschatte tijd plus 4 seconden), dan wist `rptTick` het geleerde pad. Bij login, status en buren volgt dan één nieuwe poging als flood (`rpt_retried`); een `cmd` wordt nooit herhaald.
+- **Wat de node weet.** `rpt_logged` en `rpt_lkey` onthouden bij welke repeater we zijn ingelogd. Na een eigen herstart of een time-out zijn ze weg. Dat is bedoeld: de repeater onthoudt het inloggen alleen in zijn werkgeheugen.
+- **Beheerderswachtwoord op de node.** `/rppw` bevat regels `<64 hex sleutel> <wachtwoord>` (maximaal 8, platte tekst), alleen als de gebruiker *Bewaar op je node* kiest. `POST /api/rptpw` bewaart, of wist met een leeg `pw`; `GET /api/rptpw` geeft alleen de eerste 8 tekens van de sleutels die er een hebben, nooit een wachtwoord. Een `POST /api/rpt` met `op=login` en `s=1` laat de node het bewaarde wachtwoord zelf ophalen (`rpPwGet`); is er geen, dan antwoordt hij 409. De pagina logt daarmee vanzelf weer in als een repeater ons is vergeten.
+- **Antwoordlimiet.** Een antwoord op een opdracht past in één pakket (ongeveer 160 tekens). Buren komen in stukken van `RPT_NB_PAGE` (6), tot `RPT_NB_MAX` (16).
+- **Console.** `rptCmd` is de bijbehorende console-opdracht `rpt`, bedoeld voor onderzoek.
+
 ### Netwerk, klok en display
-- `startWifi()`: probeert je wifi (20 seconden). Lukt dat niet, dan start de node de open toegangspunt `MC7580-Setup` voor de eerste instelling. Staat er een wifi-naam in en is er 5 minuten niemand op de setuppagina geweest, dan herstart de node om opnieuw te proberen (bijvoorbeeld na een stroomuitval waarbij de router nog opstart).
+- `startWifi()`: probeert je wifi (20 seconden). Lukt dat niet, dan start de node de open toegangspunt `MC7580-Setup` voor de eerste instelling. Staat er een wifi-naam in en is er 5 minuten niemand op de setuppagina geweest, dan herstart de node om opnieuw te proberen (bijvoorbeeld na een stroomuitval waarbij de router nog opstart). Staat inloggen aan, dan start de node bij een mislukte start in plaats daarvan het noodnetwerk (zie `fbTick()`).
+- `fbTick()` / `fbStart()` / `fbStop()`: noodnetwerk `MC7580` (open, alleen met inlogwachtwoord). Na 60 s zonder wifi: modus AP+STA, automatisch opnieuw verbinden uit. Elke 120 s een asynchrone scan, alleen als er geen telefoon op het noodnetwerk zit; wordt de opgeslagen wifi gezien dan `WiFi.begin()`, en bij verbinding gaat het noodnetwerk uit (NTP en mDNS opnieuw). Zonder inlogwachtwoord stopt het noodnetwerk. `ap_mode` (setupnetwerk) blijft apart; het "ap"-veld in `/api/state` blijft daaraan gekoppeld.
 - `WiFi.setSleep(false)`: geen wifi-slaapstand, zodat de pagina direct antwoordt.
 - De klok komt van NTP (`ntppool1.time.nl`, enz.) en wordt elke 5 minuten bijgewerkt. Is er geen internet, dan zet de pagina de klok via de tijd van de telefoon (`pending_browser_time`).
 - OLED (128×64): toont de eerste 30 seconden de naam, het wifi-netwerk en het IP-adres. De PRG-knop wekt hem weer. Alleen opnieuw tekenen als er iets verandert (`oled_key`), om flikkeren en I²C-verkeer te sparen.
@@ -203,7 +227,7 @@ Berichten van privégesprekken staan alleen in RAM op de node. De telefoon houdt
 De ESP32-S3 heeft twee kernen. Een **idle-hook** telt hoe vaak de idle-taak draait; hoe minder, hoe drukker de kern. Een hook die "blijf draaien" vraagt houdt de kern wakker, dus dat staat maar 0,1 seconde per seconde aan. Het 100%-referentiepunt wordt bij het opstarten gemeten en groeit mee met de hoogste idle-snelheid van de laatste vijf minuten, zodat een te lage start zichzelf corrigeert. De gemiddelden over 1, 5 en 15 minuten werken als de load averages op Linux. Dit bepaalt hoe vol de CPU-balkjes in de instellingen zijn.
 
 ### De console (`runCmd`)
-De opdrachten (`help`, `advert`, `get`/`set`, `version`, `uptime`, `heap`, `flash`, `cpu`, `wifi`, `radio`, `msgs`, `status`, `reboot`, `lock`/`unlock`, `get`/`set crosssite`) zijn gewone tekstvergelijkingen. Wijzigende opdrachten (`set`, `reboot`) werken niet als de node vergrendeld is. De uitvoer komt in een ringbuffer (`LogPrint`, 6 kB) die tegelijk naar de seriële poort gaat; de pagina leest hem af via `/api/log?pos=`.
+De opdrachten (`help`, `advert`, `get`/`set`, `version`, `uptime`, `heap`, `flash`, `cpu`, `wifi`, `radio`, `msgs`, `status`, `reboot`, `settings.lock`/`unlock`, `get`/`set crosssite`) zijn gewone tekstvergelijkingen. Wijzigende opdrachten (`set`, `reboot`) werken niet als de node vergrendeld is. De uitvoer komt in een ringbuffer (`LogPrint`, 6 kB) die tegelijk naar de seriële poort gaat; de pagina leest hem af via `/api/log?pos=`.
 
 ### `setup()` en `loop()` in volgorde
 `setup()`: idle-hooks en CPU-ijking, mutex aanmaken, bord en radio starten, SPIFFS koppelen, alles inlezen (`loadPrefs`, `loadReps`, `loadConvs`, `loadRetryPrefs`, `loadStore`, `loadKeys`, `loadLock`), de mesh starten en gesprekken als contacten zetten, radio-instellingen toepassen, kijklijsten vullen, display en wifi starten, routes aanmelden.
@@ -224,7 +248,7 @@ De opdrachten (`help`, `advert`, `get`/`set`, `version`, `uptime`, `heap`, `flas
 Radio → `logRxRaw` (signaal) → `logRx` (RX-log, kijklijsten) → de mesh ontsleutelt met de bekende groepssleutels → `onChannelMessageRecv` → `addMsg` (met regio en pad) → de pagina haalt het binnen bij de volgende poll.
 
 ### Een privébericht
-1. Beide kanten hebben elkaars advert nodig. Bij "Nieuw bericht" kies je iemand uit de gehoorde adverts ("Chat"), of je typt een naam ("Vang advert") en de node wacht tot die advert binnenkomt (`dmCatch`).
+1. Beide kanten hebben elkaars advert nodig. Bij "Nieuw bericht" kies je iemand uit de gehoorde adverts ("Chat"), of je tikt op "Chat" bij "nog geen advert" en de node wacht tot die advert binnenkomt (`dmCatch`). Kent de pagina de sleutel al, bijvoorbeeld omdat je naam en sleutel zelf invulde, dan gaat `dmStart` direct met `op=add` en `k=` naar `/api/conv`.
 2. De pagina stuurt ook je eigen advert, hooguit één keer per minuut, zodat de ander jou ook kan vinden.
 3. Versturen: `POST /api/dm` → `pending_dm` → `dmSend` → `sendMessage`.
 4. De ander stuurt een bevestiging. `processAck` zet het bericht op **aangekomen** (✓✓). Zonder bevestiging volgen `dmTick`-pogingen, de laatste als flood.
@@ -237,12 +261,16 @@ Radio → `logRxRaw` (signaal) → `logRx` (RX-log, kijklijsten) → de mesh ont
 | Identiteit (privésleutel) | Node, flash | `/identity` | ja |
 | Gesprekken (naam + publieke sleutel, max 6) | Node, flash | `/convs` | ja |
 | Repeaternamen (max 48) | Node, flash | `/repnames` | ja |
+| Beheerderswachtwoorden van repeaters (max 8, alleen als de gebruiker het kiest) | Node, flash | `/rppw` | ja |
 | Privésleutels van groepen (max 8) | Node, flash | `/keys.txt` | ja |
 | Favoriete groepen die meeluisteren | Node, flash | `/storech` | ja |
 | Vergrendeling (alleen een hash) | Node, flash | `/lock` | ja |
+| Inlogwachtwoord (alleen een hash; het bestand bestaat = inloggen aan) en de sleutels van ingelogde telefoons (4 × 16 bytes) | Node, flash | `/loginpw`, `/sess` | ja |
 | Auto-herhalen aan/uit | Node, flash | `/retry` | ja |
+| Pad-hashgrootte (1 tot 3) | Node, flash | `/pathhash` (2 bytes) | ja |
 | Radio-extra's (zendvermogen, CAD, `crosssite`) | Node, flash | `/radiox` (3 bytes) | ja |
 | Favorieten (groepen en regio's) | Node, flash | `/favs.json` | ja |
+| Push (ntfy): server en topic; stand per groep of gesprek | Node, flash | `/ntfy`, `/ntfyg` | ja |
 | Berichten (max 200) | Node, RAM | `msgs[]` | **nee** |
 | Gehoorde adverts (max 64) | Node, RAM | `heard[]` | **nee** |
 | Gelezen-markering, favorieten, aliassen, geschiedenis | Telefoon | `localStorage` | ja, in die browser |
@@ -260,6 +288,13 @@ Radio → `logRxRaw` (signaal) → `logRx` (RX-log, kijklijsten) → de mesh ont
 | `dwst_names` | recente afzenders voor de `@`-suggesties |
 | `dwst_adv`, `dwst_advx`, `dwst_advz` | gehoorde adverts (max 200), wat je hebt verwijderd en wanneer je alles wiste |
 | `dwst_alias` | namen die je zelf aan mensen gaf |
+| `dwst_rpt` | repeaterbeheer aan of uit |
+| `dwst_rpo` | je eigen repeaters: korte sleutel → naam (nooit een wachtwoord) |
+| `dwst_rpv` | gekozen route per repeater |
+| `dwst_ntf` | meldingen aan of uit |
+| `dwst_ntm` | groepen waarvoor meldingen uit staan (lijst van namen, hooguit 50) |
+| `dwst_xp` | Expert aan of uit |
+| `dwst_cs` | welke groepen in Instellingen openstaan (naam → 1); standaard zijn alle dicht |
 
 De voorvoegsels `dwst` stammen van de oude naam van het project. Ze zijn bewust niet veranderd, want anders zou iedereen bij een update zijn geschiedenis kwijtraken.
 
@@ -272,11 +307,12 @@ Alles wat de pagina nodig heeft. Alle POST-routes gaan door `denyCross`. Wat ins
 | `GET /` | De pagina. Met `ETag` (bouwdatum), zodat de browser hem bewaart en de node bij een gelijke versie met 304 antwoordt |
 | `GET /icon.png`, `/apple-touch-icon*.png`, `/favicon.ico` | Het logo |
 | `GET /ping` | Kleine test of de node bereikbaar is |
-| `GET /api/state` | Naam, groep, regio, radio, wifi, klok, belasting, versie, geheugen, CPU, namen van privégroepen |
+| `GET /api/state` | Naam, groep, regio, radio, wifi, klok, belasting, versie, geheugen (`ht` totaal, `hf` vrij, `hm` laagste vrije hoeveelheid sinds de start), `ph` pad-hashgrootte, `tx`, `cad`, `xs` (cross-site) en `lo` (slot aan) voor de Expert-instellingen, CPU, namen van privégroepen |
 | `GET /api/messages?after=&ch=` | Berichten van één groep of gesprek na een id, **hooguit 50** per keer (`more` zegt of er meer is), plus statusupdates (`upd`) van de laatste 30 eigen berichten |
 | `GET /api/msg?i=` | Details van één bericht: pad, echo's, signaal |
 | `GET /api/seen` | Wat de node op de radio hoort: tellers per groep en regio |
 | `POST /api/watch` | De namen die de node moet herkennen |
+| `GET/POST /api/push`, `POST /api/pushmode`, `POST /api/pushtest` | Push (ntfy): server en topic (`/ntfy`), stand per groep of gesprek (`/ntfyg`: `0`/`1`/`2` + naam, alleen wat afwijkt van de standaard: groep `2` = alleen bij @naam, gesprek `0`; een oude groepsstand `1` telt als `2`, gesprek = `@` + 8 hex), testmelding. `pushNote()` wordt aangeroepen na `addMsg` in beide ontvangsthaken; een kleine wachtrij (4) en een korte taak (`pushTask`, 10 kB stack) doen het versturen met `HTTPClient` (https zonder certificaatcontrole, `http://` kan ook). Er is geen RAM-tabel: de stand wordt per bericht uit het bestand gelezen |
 | `GET/POST /api/favs` | Favorieten bewaren op de node (`/favs.json`), zodat ze op elke telefoon staan |
 | `POST /api/store` | Welke groepen op de achtergrond meeluisteren |
 | `POST /api/switch` | Van groep of regio wisselen |
@@ -287,12 +323,17 @@ Alles wat de pagina nodig heeft. Alle POST-routes gaan door `denyCross`. Wat ins
 | `POST /api/dm` | Privébericht versturen (ook voor de knop "Opnieuw": de pagina stuurt de tekst nog eens) |
 | `POST /api/advert` | Eigen advert versturen |
 | `POST /api/retry` | Auto-herhalen van groepsberichten aan of uit (`on=1`/`0`) |
+| `POST /api/hash` | Pad-hashgrootte zetten (`v=1`, `2` of `3`) |
+| `GET/POST /api/rptpw` | Bewaard repeaterwachtwoord: POST bewaart of wist (`k`, `pw`), GET geeft alleen welke repeaters er een hebben. Bij `POST /api/rpt` met `op=login` en `s=1` gebruikt de node het bewaarde wachtwoord |
+| `GET/POST /api/rpt` | Repeaterbeheer: POST doet een aanvraag (`op`, `k`, `a`, `v`), GET geeft de stand en het antwoord |
 | `POST /api/send` | Groepsbericht versturen |
 | `POST /api/settings` | Instellingen opslaan en herstarten |
 | `POST /api/id/export`, `/api/id/import` | Back-up en herstel van de sleutel |
+| `GET /api/auth`, `POST /api/login`, `/api/logout`, `/api/loginset` | Inloggen (eigen wachtwoord, los van `settings.lock`). Alle andere routes (behalve `/`, `/ping` en de icoontjes) geven `401` als inloggen aan staat en de cookie `mc` ontbreekt (`denyAuth` bovenaan elke route). In de pagina vangt een omwikkelde `fetch` elke `401` op en toont `#lgn`; `#lkb` is het slot links boven |
 | `GET /api/log?after=`, `GET /api/rx`, `POST /api/cmd` | De console: log, RX-log en opdrachten |
+| `GET /api/hops`, `POST /api/hops` | Scherm Ontvangst statistieken: tellers per repeater; POST wist ze |
 | `GET /api` | Overzicht van de diagnose-routes. Staat **bewust als laatste**, anders vangt hij ook de routes eronder af |
-| `/update` | Firmware uploaden (AsyncElegantOTA), achter `otaGate`: alleen als de node niet vergrendeld is en het verzoek niet van een andere site komt |
+| `/update` | De pagina komt uit `app/update_page.h` (een eigen pagina die vóór die van de bibliotheek wordt geregistreerd); het uploaden zelf (POST) doet AsyncElegantOTA. Achter `otaGate`: alleen als de node niet vergrendeld is, je ingelogd bent en het verzoek niet van een andere site komt. De pagina rekent de MD5 zelf uit (de bibliotheek eist die), controleert dat het bestand met de byte `0xE9` begint, volgt de voortgang en wacht met `/ping` tot de node weer terug is |
 
 De nummering van berichten (`id`) loopt op tijdens een sessie en begint na een herstart opnieuw bij 1. De pagina onthoudt per groep het laatste id dat ze zag (`last`) en vraagt alleen wat daarna kwam.
 
@@ -318,6 +359,12 @@ Het script is geordend op onderwerp. Zoek op deze namen:
 | **Toetsenbord** | `fit()` en `follow()` laten de pagina meegroeien met `visualViewport` |
 | **Console** | `conOpen`, `logPoll`, `rxPoll`, `cliAdd` |
 | **Sleutel** | `openIdentity` (back-up en herstel) |
+| **Repeaters** | `rpApply`, `rpTab`, `rpList` (lijst), `rpDet` (één repeater), `rpLogin` (het inlogscherm met de schakelaar *Bewaar op je node*), `rpSvLoad`/`rpPwSave` (bewaarde wachtwoorden), `rpReq`/`rpReq0` (aanvraag en wachten op het antwoord; `rpReq` logt met een bewaard wachtwoord vanzelf opnieuw in), `RPS` (de instellingenkaarten), `rgFetch` (regio's), de terminal met `rpPrevT`/`rpCurT` voor de terug-knop |
+| **Push** | `push` (stand van de node), `loadPush`, `pushUi`, `pgSave`; de Push-regel in `mountInfo` (`pushRow`) en bij de contactgegevens van een gesprek, alleen zichtbaar als push aan staat |
+| **Meldingen** | `ntOn`, `ntPop`, `ntBeep`, `ntCheck`, `ntCnt` (telt ongelezen, zonder groepen die je uitzette via `ntMute`), `ntHint`; het rechtsklikmenu `#cm` (alleen met een muis) |
+| **Expert** | `xpOn`/`xpApply` (klasse `xon` op `#cfg` toont alle elementen met klasse `xi`; die staan in de gewone groepen), `xcmd` (stuurt een console-opdracht naar `/api/cmd`), `lkDraw`/`lkGet` (het slot), `conOpen(tab)` voor de knoppen CLI, RX-log, Log en Stats; de console heeft geen tabbladen meer, `conTabSet` zet alleen de weergave en de titel in `#cstt`, en `conBack` onthoudt of het kruisje terug naar de instellingen moet |
+| **Instellingen** | `.cs` (groep) met `.csh` (kop) en `.csb` (inhoud); de klasse `o` betekent open, onthouden in `dwst_cs`; er is steeds maar één groep open (`csAll`, `csSh`). Let op: `.cb` is al de teller-bolletje, gebruik die naam niet |
+| **Identiteit** | `openIdentity` bouwt het scherm met dezelfde klassen als de instellingen (`.gl`, `.grp`, `.fl`) onder `#idb`. Modus `idn` van `openOv`: het kruisje en het terug-gebaar gaan terug naar de instellingen (`cfgBack`) in plaats van de overlay te sluiten |
 
 ### Hoe de pagina met de node praat
 Een eenvoudig ritme van **pollen**: de pagina vraagt, de node antwoordt. Geen WebSockets, want die kosten op de node geheugen en een open verbinding per apparaat.
@@ -371,9 +418,14 @@ De kleuren staan als CSS-variabelen (`--acc`, `--gc`, `--sgb`, `--sgp`, `--sgt`,
 | Flash schrijven hooguit af en toe | Flashgeheugen slijt; `reps_dirty` en `convs_dirty` bundelen schrijfacties |
 | `pending_*` in plaats van direct aanroepen | De mesh is niet thread-safe; één thread raakt hem aan |
 | Geen locatie in adverts | Privacy: een advert noemt alleen naam en publieke sleutel |
-| Geen externe verbindingen op de pagina | Privacy en werkt zonder internet |
+| Geen externe verbindingen op de pagina | Privacy en werkt zonder internet. Alleen een gewone link (wereldbolletje `locLink()` achter een naam, *Kaart* bij repeaters) opent OpenStreetMap als de gebruiker erop tikt; het bolletje zoekt de naam op in de adverts die op de telefoon staan (`adv`, met `la`/`lo`), dus zonder extra geheugen op de node |
 | `dwst`-voorvoegsel in localStorage blijft | Anders raakt iedereen zijn geschiedenis kwijt bij een update |
 | Eén bestand voor de pagina | Eén bron, één versie, geen bestandssysteem nodig |
+| Repeaters: de pagina vraagt, de node wacht nooit | Een webroute mag de mesh niet blokkeren; een antwoord duurt seconden. De pagina kijkt om de halve seconde of het antwoord er is |
+| Het pad naar een repeater blijft bewaard, tot er niets terugkomt | Direct is sneller en vraagt minder zendtijd dan flood. Een verouderd pad kost één mislukte poging, daarna leert de node een nieuw |
+| Wachtwoord van een repeater op de node bewaard (`/rppw`, platte tekst, keuze van de gebruiker) | Eén keer invullen en nooit meer, ook na een herstart van de repeater. De pagina krijgt het nooit terug (alleen de eerste 8 tekens van de sleutel); wie de flash fysiek uitleest kan het wel lezen |
+| Pad-hashgrootte in een eigen bestand | `WebPrefs` heeft een vaste lengte; een extra veld zou bij een update alle instellingen (ook het wifi-wachtwoord) wissen |
+| Geen webpush; push alleen optioneel via ntfy | Webpush vraagt `https` en een eigen server op internet; de node en de pagina blijven standaard lokaal. Wie een melding bij een dichte pagina wil, zet zelf ntfy aan (server en topic van de gebruiker, nooit standaard) |
 | Geen vingerafdruk-controle bij nieuwe gesprekken | Eenvoud boven theorie; je koppelt op een bekende naam of advert. Wil je zekerheid, controleer de sleutel op de contactkaart |
 
 ## Zo breid je iets uit
@@ -384,6 +436,7 @@ De kleuren staan als CSS-variabelen (`--acc`, `--gc`, `--sgb`, `--sgp`, `--sgt`,
 3. Controleer alle invoer (lengte, hex, tekens) vóór je iets opslaat.
 4. Raakt het de mesh of flash? Zet het in een `pending_*`-variabele en handel het af in `loop()`. Meld "429 even wachten" als er nog een klus openstaat.
 5. Bouw je een antwoord op uit gedeelde tabellen? Doe dat onder `mtx`, houd het kort en controleer `heapLow()` bij grote antwoorden.
+6. Zet nooit een route onder de naam van een bestaande route: ESPAsyncWebServer laat `/api/x` ook `/api/x/...` afhandelen. Gebruik vlakke namen zoals `/api/pushtest` en `/api/rptpw`.
 
 ### Een nieuwe instelling
 Voeg een veld toe aan `WebPrefs`, verhoog `PREFS_MAGIC` (dan vallen oude bestanden terug op de standaard), vul `setDefaults`, neem het mee in `/api/settings` en in de pagina (formulier in de instellingen en lezen uit `/api/state`).
