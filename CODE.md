@@ -105,7 +105,7 @@ Twee afspraken die fouten voorkomen:
 
 ### Regel 3: flash schrijven gebeurt in `loop()`, niet in de handler, en niet te vaak
 
-Flash slijt en schrijven blokkeert. Daarom zetten handlers alleen een vlag (`reps_dirty`, `convs_dirty`) en schrijft `loop()` later. Repeaternamen worden hooguit **één keer per minuut** weggeschreven.
+Flash slijt en schrijven blokkeert. Daarom zetten handlers alleen een vlag (`reps_dirty`, `convs_dirty`) en schrijft `loop()` later. Repeaternamen worden 10 minuten na de start weggeschreven, daarna hooguit **één keer per uur**, en vóór een herstart. `fileSave()` schrijft bovendien alleen als de inhoud echt anders is.
 
 ### Regel 4: de route wordt gekopieerd, niet gedeeld
 
@@ -232,7 +232,7 @@ De node doet voor de pagina wat de officiële MeshCore-app voor een repeater doe
 - **Sleutels verlaten de node niet ongevraagd**: `/api/state` toont alleen de *namen* van privégroepen. Een groepssleutel opvragen (`/api/keyget`) of je identiteit exporteren (`/api/id/export`) zijn aparte POST-routes die achter de lock zitten.
 
 ### CPU-meting (`cpuTick`)
-De ESP32-S3 heeft twee kernen. Een **idle-hook** telt hoe vaak de idle-taak draait; hoe minder, hoe drukker de kern. Een hook die "blijf draaien" vraagt houdt de kern wakker, dus dat staat maar 0,1 seconde per seconde aan. Het 100%-referentiepunt wordt bij het opstarten gemeten en groeit mee met de hoogste idle-snelheid van de laatste vijf minuten, zodat een te lage start zichzelf corrigeert. De gemiddelden over 1, 5 en 15 minuten werken als de load averages op Linux. Dit bepaalt hoe vol de CPU-balkjes in de instellingen zijn.
+De ESP32-S3 heeft twee kernen. Een **idle-hook** telt hoe vaak de idle-taak draait; hoe minder, hoe drukker de kern. Een hook die "blijf draaien" vraagt houdt de kern wakker, dus dat staat maar 0,1 seconde per 5 seconden aan. Het 100%-referentiepunt wordt bij het opstarten gemeten en groeit mee met de hoogste idle-snelheid van de laatste vijf minuten, zodat een te lage start zichzelf corrigeert. De gemiddelden over 1, 5 en 15 minuten werken als de load averages op Linux. Dit bepaalt hoe vol de CPU-balkjes in de instellingen zijn.
 
 ### De console (`runCmd`)
 De opdrachten (`help`, `advert`, `get`/`set`, `version`, `uptime`, `heap`, `flash`, `cpu`, `wifi`, `radio`, `msgs`, `status`, `reboot`, `settings.lock`/`unlock`, `get`/`set crosssite`, `get`/`set radio.rxgain`, op de V4 ook `radio.fem.rxgain`) zijn gewone tekstvergelijkingen. Wijzigende opdrachten (`set`, `reboot`) werken niet als de node vergrendeld is. De uitvoer komt in een ringbuffer (`LogPrint`, 6 kB) die tegelijk naar de seriële poort gaat; de pagina leest hem af via `/api/log?pos=`.
@@ -240,7 +240,7 @@ De opdrachten (`help`, `advert`, `get`/`set`, `version`, `uptime`, `heap`, `flas
 ### `setup()` en `loop()` in volgorde
 `setup()`: idle-hooks en CPU-ijking, mutex aanmaken, bord en radio starten, SPIFFS koppelen, alles inlezen (`loadPrefs`, `loadReps`, `loadConvs`, `loadRetryPrefs`, `loadStore`, `loadKeys`, `loadLock`), de mesh starten en gesprekken als contacten zetten, radio-instellingen toepassen, kijklijsten vullen, display en wifi starten, routes aanmelden.
 
-`loop()` per ronde, in deze volgorde: mesh en klok, CPU en display, statusregel (elke 10 seconden), repeaternamen wegschrijven, daarna de **pending-klusjes** (versturen, gesprekken, privébericht, advert), `dmTick()`, opslaan van gesprekken, `retryTick()`, zendvermogen, groep/regio wisselen, favorieten, privésleutels, identiteit importeren, instellingen opslaan, eventueel herstarten, wifi-herstel en NTP. De `delay(1)` aan het begin geeft de wifi-taken en de idle-taak lucht; een LoRa-pakket duurt toch tientallen milliseconden.
+`loop()` per ronde, in deze volgorde: mesh en klok, CPU en display, accu en temperatuur (elke 10 seconden), statusregel in het log (elke minuut), repeaternamen wegschrijven (na 10 minuten, daarna hooguit elk uur, en vóór een herstart), daarna de **pending-klusjes** (versturen, gesprekken, privébericht, advert), `dmTick()`, opslaan van gesprekken, `retryTick()`, zendvermogen, groep/regio wisselen, favorieten, privésleutels, identiteit importeren, instellingen opslaan, eventueel herstarten, wifi-herstel en NTP. De `delay(1)` aan het begin geeft de wifi-taken en de idle-taak lucht; een LoRa-pakket duurt toch tientallen milliseconden.
 
 ## De reis van een bericht
 
@@ -285,11 +285,13 @@ Radio → `logRxRaw` (signaal) → `logRx` (RX-log, kijklijsten) → de mesh ont
 | Gehoorde adverts (max 64) | Node, RAM | `heard[]` | **nee** |
 | Gelezen-markering, favorieten, aliassen, geschiedenis | Telefoon | `localStorage` | ja, in die browser |
 
+Alle bestanden van de node zelf gaan via `fileSave()`: eerst een volledige kopie (`naam~`, dan `naam!`), daarna pas het oude bestand weg. Valt de stroom uit, dan maakt `fileRestore()` het bij het opstarten af. Een bestand dat hetzelfde blijft, wordt niet geschreven. De identiteit (`/identity`) slaat MeshCore zelf op.
+
 **localStorage-sleutels op de telefoon**
 
 | Sleutel | Inhoud |
 |---|---|
-| `dwst.h.<groep>` | geschiedenis van een groep of gesprek: de nieuwste 120 berichten |
+| `dwst.h.<groep>` | geschiedenis van een groep of gesprek: de nieuwste 120 berichten, bij eigen berichten ook de laatst bekende stand (vinkjes) |
 | `dwst_rm` | waar je bent gebleven met lezen, per groep (tijd van het laatste gelezen bericht) |
 | `dwst_rd` | tellerstand per groep op het moment dat je keek, voor de "nieuw"-tellers |
 | `dwst_dmr` | idem voor privéberichten |
@@ -317,7 +319,7 @@ Alles wat de pagina nodig heeft. Alle POST-routes gaan door `denyCross`. Wat ins
 | `GET /` | De pagina, met gzip. Met `ETag` (bouwdatum), zodat de browser hem bewaart en de node bij een gelijke versie met 304 antwoordt |
 | `GET /icon.png`, `/apple-touch-icon*.png`, `/favicon.ico` | Het logo |
 | `GET /ping` | Kleine test of de node bereikbaar is |
-| `GET /api/state` | Naam, groep, regio, radio, wifi, klok, belasting, versie, geheugen (`ht` totaal, `hf` vrij, `hm` laagste vrije hoeveelheid sinds de start), `ph` pad-hashgrootte, `tc` chiptemperatuur (tienden °C) en `bv` accuspanning (mV), beide elke 10 seconden in `loop()` gemeten (0 = nog niet), `tx`, `cad`, `xs` (cross-site) en `lo` (slot aan) voor de Expert-instellingen, CPU, namen van privégroepen |
+| `GET /api/state` | Naam, groep, regio, radio, wifi, klok, belasting, versie, geheugen (`ht` totaal, `hf` vrij, `hm` laagste vrije hoeveelheid sinds de start), `ph` pad-hashgrootte, `wf` waarom de wifi niet lukt (alleen op het eigen of noodnetwerk: 1 niet gevonden, 2 geweigerd, 3 anders), `tc` chiptemperatuur (tienden °C) en `bv` accuspanning (mV), beide elke 10 seconden in `loop()` gemeten (0 = nog niet), `tx`, `cad`, `xs` (cross-site) en `lo` (slot aan) voor de Expert-instellingen, CPU, namen van privégroepen |
 | `GET /api/messages?after=&ch=` | Berichten van één groep of gesprek na een id, **hooguit 50** per keer (`more` zegt of er meer is), plus statusupdates (`upd`) van de laatste 30 eigen berichten |
 | `GET /api/msg?i=` | Details van één bericht: pad, echo's, signaal |
 | `GET /api/seen` | Wat de node op de radio hoort: tellers per groep en regio |
@@ -363,7 +365,7 @@ Het script is geordend op onderwerp. Zoek op deze namen:
 | Onderwerp | Belangrijkste functies en variabelen |
 |---|---|
 | **Berichten tonen** | `add(m)` maakt een rij, `fill()` zet de tekst met links en @-vermeldingen, `stat()` toont ✓/✓✓/mislukt, `glide()`/`bottom()` scrollen, `prune()` houdt de DOM op hoogstens 250 rijen |
-| **Ophalen** | `poll()` (berichten), `state()` (status elke 5 s), `refreshSeen()` (elke 15 s), `tick()` zet het ritme |
+| **Ophalen** | `poll()` (berichten), `state()` (status elke 5 s, bij stilte 15 s), `refreshSeen()` (elke 15 s), `tick()` zet het ritme |
 | **Geschiedenis op de telefoon** | `histGet`, `remember`, `renderArch`: elk gezien bericht wordt bewaard, zodat na een herstart van de node de oude berichten uit de telefoon komen |
 | **Gelezen en "NIEUW"** | `rm`, `readTick`, `markNew`, `nwUpdate`: de lijn "NIEUW" boven het eerste ongelezen bericht en de knop die ernaartoe springt |
 | **Groepenlijst** | `favs`, `cur`, `seen`, `buildInto`, `openDD`, `closeDD`, `doSwitch`, `toggleFav`, `forget` |
@@ -386,6 +388,8 @@ Het script is geordend op onderwerp. Zoek op deze namen:
 Een eenvoudig ritme van **pollen**: de pagina vraagt, de node antwoordt. Geen WebSockets, want die kosten op de node geheugen en een open verbinding per apparaat.
 
 - `poll()` elke 3 seconden; elke seconde in de minuut of halve minuut na het versturen of wisselen (`fast`), en elke 10 seconden als het tabblad verborgen is.
+- Na 2 minuten zonder aanraking, toets, muisbeweging of nieuw bericht (`quiet()`) wordt dat elke 8 seconden en de status elke 15 seconden. De eerste aanraking (`act()`, `wake()`) vraagt meteen alles op en zet het ritme terug. Daar is bewust geen instelling voor.
+- Schrijven naar `localStorage` gaat voor alles wat vaak verandert via `lsSave()`: hooguit één keer per minuut, en meteen (`lsFlush()`) zodra je de pagina verlaat. Dat spaart de accu en het flashgeheugen van de telefoon.
 - Eén `poll()` tegelijk: de vlag `polling` voorkomt dubbele vragen. Wisselt de gebruiker van groep terwijl een antwoord nog onderweg is, dan wordt dat antwoord weggegooid en meteen opnieuw gevraagd.
 - Een antwoord is hooguit 50 berichten; bij `more` vraagt de pagina na 40 ms opnieuw.
 - De pagina onthoudt het laatste id (`last`) en vraagt `?after=<last>`. Zo gaat er per poll bijna niets over de lijn.
@@ -395,7 +399,7 @@ De node houdt berichten alleen in RAM. De pagina bewaart elk bericht dat ze ziet
 
 ### Ongelezen-tellers
 Er zijn twee manieren, passend bij waar de gegevens vandaan komen:
-- **Groepen:** de node telt per naam hoeveel pakketten hij hoorde (`/api/seen`, veld `c`). De pagina onthoudt de teller van het moment dat je keek (`rd`) en toont het verschil (`fresh()`).
+- **Groepen:** de node telt per naam hoeveel pakketten hij hoorde (`/api/seen`, veld `c`). De pagina onthoudt de teller van het moment dat je keek (`rd`) en toont het verschil (`fresh()`). Veld `m` is de stand van de teller bij de laatste vermelding van jou; ligt die boven `rd`, dan staat er een @ achter de teller (`atMe()`).
 - **Gesprekken:** de node telt de ontvangen berichten per gesprek (`ci` in `/api/convs`). De pagina onthoudt die stand per gesprek (`dmr`) en toont het verschil (`dmUn()`).
 
 De knop **Terug** (`#bk`) toont het totaal van alle groepen en gesprekken behalve het scherm waar je nu bent (`unreadElsewhere()`). Boven 99 staat `99+`; bij 0 verdwijnen de tellers.

@@ -107,7 +107,7 @@ Two agreements that prevent errors:
 
 ### Rule 3: writing flash happens in `loop()`, not in the handler, and not too often
 
-Flash wears out and writing blocks. That is why handlers only set a flag (`reps_dirty`, `convs_dirty`) and `loop()` writes later. Repeater names are written at most **once a minute**.
+Flash wears out and writing blocks. That is why handlers only set a flag (`reps_dirty`, `convs_dirty`) and `loop()` writes later. Repeater names are written 10 minutes after the start, then at most **once an hour**, and before a restart. `fileSave()` also only writes when the content really changed.
 
 ### Rule 4: the route is copied, not shared
 
@@ -234,7 +234,7 @@ For the page, the node does what the official MeshCore app does for a repeater. 
 - **Keys do not leave the node unasked**: `/api/state` only shows the *names* of private groups. Requesting a group key (`/api/keyget`) or exporting your identity (`/api/id/export`) are separate POST routes that sit behind the lock.
 
 ### CPU measurement (`cpuTick`)
-The ESP32-S3 has two cores. An **idle hook** counts how often the idle task runs; the less often, the busier the core. A hook that asks to "keep running" keeps the core awake, so it is only on for 0.1 second per second. The 100% reference point is measured at start-up and grows with the highest idle speed of the last five minutes, so a start that was too low corrects itself. The averages over 1, 5 and 15 minutes work like the load averages on Linux. This decides how full the CPU bars in the settings are.
+The ESP32-S3 has two cores. An **idle hook** counts how often the idle task runs; the less often, the busier the core. A hook that asks to "keep running" keeps the core awake, so it is only on for 0.1 second every 5 seconds. The 100% reference point is measured at start-up and grows with the highest idle speed of the last five minutes, so a start that was too low corrects itself. The averages over 1, 5 and 15 minutes work like the load averages on Linux. This decides how full the CPU bars in the settings are.
 
 ### The console (`runCmd`)
 The commands (`help`, `advert`, `get`/`set`, `version`, `uptime`, `heap`, `flash`, `cpu`, `wifi`, `radio`, `msgs`, `status`, `reboot`, `settings.lock`/`unlock`, `get`/`set crosssite`, `get`/`set radio.rxgain`, on the V4 also `radio.fem.rxgain`) are plain text comparisons. Commands that change something (`set`, `reboot`) do not work if the node is locked. The output goes into a ring buffer (`LogPrint`, 6 kB) that also goes to the serial port; the page reads it through `/api/log?pos=`.
@@ -242,7 +242,7 @@ The commands (`help`, `advert`, `get`/`set`, `version`, `uptime`, `heap`, `flash
 ### `setup()` and `loop()` in order
 `setup()`: idle hooks and CPU calibration, create the mutex, start board and radio, mount SPIFFS, read everything in (`loadPrefs`, `loadReps`, `loadConvs`, `loadRetryPrefs`, `loadStore`, `loadKeys`, `loadLock`), start the mesh and set conversations as contacts, apply radio settings, fill the watch lists, start display and wifi, register routes.
 
-`loop()` per round, in this order: mesh and clock, CPU and display, status line (every 10 seconds), write repeater names, then the **pending jobs** (sending, conversations, private message, advert), `dmTick()`, saving conversations, `retryTick()`, transmit power, switching group/region, favourites, private keys, importing identity, saving settings, restarting if needed, wifi recovery and NTP. The `delay(1)` at the start gives the wifi tasks and the idle task some air; a LoRa packet takes tens of milliseconds anyway.
+`loop()` per round, in this order: mesh and clock, CPU and display, battery and temperature (every 10 seconds), status line in the log (every minute), write repeater names (after 10 minutes, then at most every hour, and before a restart), then the **pending jobs** (sending, conversations, private message, advert), `dmTick()`, saving conversations, `retryTick()`, transmit power, switching group/region, favourites, private keys, importing identity, saving settings, restarting if needed, wifi recovery and NTP. The `delay(1)` at the start gives the wifi tasks and the idle task some air; a LoRa packet takes tens of milliseconds anyway.
 
 ## A message's journey
 
@@ -287,11 +287,13 @@ Radio → `logRxRaw` (signal) → `logRx` (RX log, watch lists) → the mesh dec
 | Heard adverts (max 64) | Node, RAM | `heard[]` | **no** |
 | Read marker, favourites, aliases, history | Phone | `localStorage` | yes, in that browser |
 
+All of the node's own files go through `fileSave()`: first a complete copy (`name~`, then `name!`), only then the old file goes. After a power cut `fileRestore()` finishes the job at start-up. A file that stays the same is not written. The identity (`/identity`) is saved by MeshCore itself.
+
 **localStorage keys on the phone**
 
 | Key | Content |
 |---|---|
-| `dwst.h.<group>` | history of a group or conversation: the newest 120 messages |
+| `dwst.h.<group>` | history of a group or conversation: the newest 120 messages, for own messages also the last known status (ticks) |
 | `dwst_rm` | where you left off reading, per group (time of the last read message) |
 | `dwst_rd` | counter value per group at the moment you looked, for the "new" counters |
 | `dwst_dmr` | the same for private messages |
@@ -319,7 +321,7 @@ Everything the page needs. All POST routes go through `denyCross`. Whatever chan
 | `GET /` | The page, gzipped. With `ETag` (build date), so the browser keeps it and the node answers 304 for an equal version |
 | `GET /icon.png`, `/apple-touch-icon*.png`, `/favicon.ico` | The logo |
 | `GET /ping` | Small test whether the node is reachable |
-| `GET /api/state` | Name, group, region, radio, wifi, clock, load, version, memory (`ht` total, `hf` free, `hm` lowest free amount since start), `ph` path hash size, `tc` chip temperature (tenths of °C) and `bv` battery voltage (mV), both measured in `loop()` every 10 seconds (0 = not yet), `tx`, `cad`, `xs` (cross-site) and `lo` (lock on) for the Expert settings, CPU, names of private groups |
+| `GET /api/state` | Name, group, region, radio, wifi, clock, load, version, memory (`ht` total, `hf` free, `hm` lowest free amount since start), `ph` path hash size, `wf` why the wifi failed (only on the setup or emergency network: 1 not found, 2 refused, 3 other), `tc` chip temperature (tenths of °C) and `bv` battery voltage (mV), both measured in `loop()` every 10 seconds (0 = not yet), `tx`, `cad`, `xs` (cross-site) and `lo` (lock on) for the Expert settings, CPU, names of private groups |
 | `GET /api/messages?after=&ch=` | Messages of one group or conversation after an id, **at most 50** at a time (`more` says whether there are more), plus status updates (`upd`) of the last 30 own messages |
 | `GET /api/msg?i=` | Details of one message: path, echoes, signal |
 | `GET /api/seen` | What the node hears on the radio: counters per group and region |
@@ -365,7 +367,7 @@ The script is ordered by subject. Search for these names:
 | Subject | Main functions and variables |
 |---|---|
 | **Showing messages** | `add(m)` makes a row, `fill()` sets the text with links and @-mentions, `stat()` shows ✓/✓✓/failed, `glide()`/`bottom()` scroll, `prune()` keeps the DOM at no more than 250 rows |
-| **Fetching** | `poll()` (messages), `state()` (status every 5 s), `refreshSeen()` (every 15 s), `tick()` sets the rhythm |
+| **Fetching** | `poll()` (messages), `state()` (status every 5 s, 15 s when quiet), `refreshSeen()` (every 15 s), `tick()` sets the rhythm |
 | **History on the phone** | `histGet`, `remember`, `renderArch`: every message seen is kept, so that after a restart of the node the old messages come from the phone |
 | **Read and "NIEUW"** | `rm`, `readTick`, `markNew`, `nwUpdate`: the "NIEUW" (new) line above the first unread message and the button that jumps to it |
 | **Group list** | `favs`, `cur`, `seen`, `buildInto`, `openDD`, `closeDD`, `doSwitch`, `toggleFav`, `forget` |
@@ -388,6 +390,8 @@ The script is ordered by subject. Search for these names:
 A simple rhythm of **polling**: the page asks, the node answers. No WebSockets, because those cost the node memory and an open connection per device.
 
 - `poll()` every 3 seconds; every second in the minute or half minute after sending or switching (`fast`), and every 10 seconds if the tab is hidden.
+- After 2 minutes without a touch, key, mouse movement or new message (`quiet()`) that becomes every 8 seconds, and the status every 15 seconds. The first touch (`act()`, `wake()`) asks for everything at once and restores the rhythm. There is no setting for this on purpose.
+- Writing to `localStorage` goes through `lsSave()` for everything that changes often: at most once a minute, and at once (`lsFlush()`) when you leave the page. That spares the phone's battery and flash memory.
 - One `poll()` at a time: the flag `polling` prevents double questions. If the user switches group while an answer is still on its way, that answer is thrown away and asked again at once.
 - An answer is at most 50 messages; with `more` the page asks again after 40 ms.
 - The page remembers the last id (`last`) and asks `?after=<last>`. That way hardly anything goes over the line per poll.
@@ -397,7 +401,7 @@ The node keeps messages only in RAM. The page keeps every message it sees in `lo
 
 ### Unread counters
 There are two ways, matching where the data comes from:
-- **Groups:** the node counts per name how many packets it heard (`/api/seen`, field `c`). The page remembers the counter from the moment you looked (`rd`) and shows the difference (`fresh()`).
+- **Groups:** the node counts per name how many packets it heard (`/api/seen`, field `c`). The page remembers the counter from the moment you looked (`rd`) and shows the difference (`fresh()`). Field `m` is the counter at the last mention of you; when it is above `rd`, an @ appears behind the count (`atMe()`).
 - **Conversations:** the node counts the received messages per conversation (`ci` in `/api/convs`). The page remembers that state per conversation (`dmr`) and shows the difference (`dmUn()`).
 
 The **Back** button (`#bk`) shows the total of all groups and conversations except the screen you are on now (`unreadElsewhere()`). Above 99 it says `99+`; at 0 the counters disappear.

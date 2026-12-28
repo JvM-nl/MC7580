@@ -88,6 +88,7 @@ void RadioLibWrapper::resetAGC() {
 }
 
 void RadioLibWrapper::loop() {
+  if (_threshold == 0) return;   // MC7580: the noise floor is only used by isChannelActive() when an interference threshold is set; measuring it takes 128 SPI reads every 2 seconds
   if (state == STATE_RX && _num_floor_samples < NUM_NOISE_FLOOR_SAMPLES) {
     if (!isReceivingPacket()) {
       int rssi = getCurrentRSSI();

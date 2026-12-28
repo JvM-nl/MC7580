@@ -26,7 +26,7 @@ esptool.py --chip esp32s3 write_flash 0x0 mc7580-v3-merged.bin
 
 **Heltec V4 (niet getest):** neem `mc7580-v4-merged.bin` (eerste keer) en `mc7580-v4-upgrade.bin` (updates). Flash altijd het bestand dat bij je bord hoort; een V3-bestand op een V4 (of andersom) werkt niet goed. Zie [Heltec V4](#heltec-v4-niet-getest).
 
-Daarna kun je updaten zonder kabel: open `http://mc7580.local/update` (of het IP-adres van je node, of Instellingen → Expert → *Update*) en kies `mc7580-v3-upgrade.bin`. De pagina laat zien welke versie er nu op staat, toont de voortgang en controleert het bestand (controlesom); als de node weer bereikbaar is, wordt de knop *Chat herladen* actief. Je instellingen, sleutel en gesprekken blijven dan bewaard. Berichten staan in het werkgeheugen en verdwijnen bij het herstarten.
+Daarna kun je updaten zonder kabel: open `http://mc7580.local/update` (of het IP-adres van je node, of Instellingen → Expert → *Update*) en kies `mc7580-v3-upgrade.bin`. De pagina laat zien welke versie er nu op staat, toont de voortgang en controleert het bestand (controlesom); als de node weer bereikbaar is, wordt de knop *Chat herladen* actief. Stond de chat nog ergens open, op een andere telefoon of als app op je beginscherm, dan laadt die pagina zichzelf opnieuw zodra je hem weer bekijkt. Ben je aan het typen of staat er een ander scherm open, zoals Instellingen, dan wacht hij daarmee. Je instellingen, sleutel en gesprekken blijven dan bewaard. Berichten staan in het werkgeheugen en verdwijnen bij het herstarten.
 
 **Eerste start:** verbind met wifi `MC7580-Setup`, ga naar <http://192.168.4.1> en kies je netwerk. Daarna is de node bereikbaar op <http://mc7580.local>.
 
@@ -67,7 +67,7 @@ Los van het slot voor de instellingen kun je een **inlogwachtwoord** instellen (
 - Na het juiste wachtwoord krijgt de telefoon een willekeurige sleutel van 16 bytes in een cookie (`mc`, `HttpOnly`, `SameSite=Strict`). De node onthoudt er vier in het flashgeheugen (`/sess`), ook na een herstart; een vijfde telefoon vervangt de oudste.
 - Het slot links boven (zichtbaar in de lijst met groepen en berichten) logt alleen deze telefoon uit. De telefoon blijft ingelogd tot je zelf op het slot tikt.
 - De schakelaar uitzetten logt alle telefoons uit. Een ander wachtwoord instellen kan door de schakelaar uit en weer aan te zetten. Na een fout wachtwoord is een nieuwe poging pas na drie seconden mogelijk.
-- **Wachtwoord kwijt?** Haal de stroom van de node en zet hem weer aan. De eerste vijf minuten na het opstarten staat op het inlogscherm de knop *Wachtwoord resetten* (tik twee keer om te bevestigen). Dat zet het inlogwachtwoord uit, waarna je een nieuw wachtwoord kunt instellen. Na die vijf minuten verdwijnt de knop en weigert de node de reset. Binnen die vijf minuten kan iedereen op je wifi dit doen, dus het is bedoeld voor een node op een thuisnetwerk.
+- **Wachtwoord kwijt?** Haal de stroom van de node en zet hem weer aan. De eerste vijf minuten daarna staat op het inlogscherm de knop *Wachtwoord resetten* (tik twee keer om te bevestigen). Dat zet het inlogwachtwoord uit, waarna je een nieuw wachtwoord kunt instellen. Na die vijf minuten verdwijnt de knop en weigert de node de reset. Na een gewone herstart (instellingen opslaan, een update) kan het niet, en op het open noodnetwerk ook niet. Start de node dus op je eigen wifi. Binnen die vijf minuten kan iedereen op je wifi dit doen, dus het is bedoeld voor een node op een thuisnetwerk.
 - Het is nog steeds gewoon http: op je eigen wifi is het wachtwoord en de cookie af te luisteren. Het houdt nieuwsgierige huisgenoten en andere apparaten buiten, geen aanvaller die op je netwerk meeluistert.
 
 ### Verzoeken van andere websites (cross-site)
@@ -185,6 +185,27 @@ Een tabblad op de achtergrond vraagt zelf niet om nieuwe berichten. Staat *Brows
 
 ## Console
 Zet bij Instellingen de schakelaar **Expert instellingen** aan en tik op *CLI*, *RX-log*, *Log* of *Stats* onder *Gereedschap* (onder de ingeklapte groepen, niet in de groep Expert zelf). Elke knop opent een eigen scherm met de naam in het kopje: de opdrachtregel, het RX-log, het live log of de *Ontvangst statistieken*. Het kruisje gaat terug naar de instellingen. *Update* gaat naar de pagina voor firmware-updates. Met Expert aan komen de dingen die je anders met `set tx`, `set cad`, `set crosssite` en `lock` doet in de gewone groepen: *Zendvermogen* en *Kanaal controleren (CAD)* bij Radio, en een groep *Beveiliging* met cross-site bescherming en de vergrendeling (aanzetten, ontgrendelen, wachtwoord wijzigen, uitzetten). De schakelaar Expert wordt alleen in deze browser onthouden. `help` toont alle opdrachten, onder meer `advert`, `lock`, `unlock`, `get`/`set` voor radio-instellingen zoals `cad` en `tx`, en `set crosssite on|off` (zie [Toegang en vergrendelen](#toegang-en-vergrendelen)).
+
+### CPU-belasting en de twee kernen
+
+De ESP32-S3 heeft twee kernen. In *Instellingen* staat het gemiddelde van beide, over 1, 5 en 15 minuten. Per kern zie je het met de opdracht `cpu` in de console:
+
+```
+cpu 1m 2% 5m 2% 15m 3% | kern0 1% kern1 4%
+```
+
+(De getallen zijn een voorbeeld.)
+
+| Waarde | Wat het is | Hoog? Kijk dan naar |
+|---|---|---|
+| `1m` / `5m` / `15m` | gemiddelde van beide kernen over 1, 5 en 15 minuten | alleen `1m` hoog is een korte piek; blijven ze alle drie hoog, dan is er iets aan de hand |
+| `kern0` | vooral wifi en netwerk | veel verzoeken (meerdere open pagina's), slechte wifi of steeds opnieuw verbinden |
+| `kern1` | de eigen code (`loop()`): radio, berichten, bewaren, display | een druk radionetwerk of een fout in de firmware |
+
+- De webserver mag op beide kernen draaien. Een open pagina kan dus bij allebei meetellen.
+- De waarden per kern zijn een gemiddelde over ongeveer 1 minuut.
+- Het zijn percentages van één kern. Is `kern1` 100% en `kern0` 0%, dan staat het gemiddelde op 50%: een vastgelopen kern lijkt daar dus minder erg dan hij is. Kijk bij twijfel altijd per kern.
+- De node meet 0,1 seconde per 5 seconden. Een piek van minder dan een paar seconden kan hij missen.
 
 ## Diagnose: API-pagina's
 De node heeft een paar pagina's die je gewoon in de browser kunt openen (vervang `<ip>` door het adres van je node). Handig als er iets niet klopt. `/api` toont deze lijst ook op de node zelf.

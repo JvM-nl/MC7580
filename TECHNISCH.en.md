@@ -28,7 +28,7 @@ esptool.py --chip esp32s3 write_flash 0x0 mc7580-v3-merged.bin
 
 **Heltec V4 (not tested):** use `mc7580-v4-merged.bin` (first time) and `mc7580-v4-upgrade.bin` (updates). Always flash the file that belongs to your board; a V3 file on a V4 (or the other way round) does not work properly. See [Heltec V4](#heltec-v4-not-tested).
 
-After that you can update without a cable: open `http://mc7580.local/update` (or your node's IP address, or Settings → Expert → *Update*) and choose `mc7580-v3-upgrade.bin`. The page shows which version is installed now, shows the progress and checks the file (checksum); when the node is reachable again, the button *Chat herladen* (reload chat) becomes active. Your settings, key and conversations are kept. Messages are in working memory and disappear on restart.
+After that you can update without a cable: open `http://mc7580.local/update` (or your node's IP address, or Settings → Expert → *Update*) and choose `mc7580-v3-upgrade.bin`. The page shows which version is installed now, shows the progress and checks the file (checksum); when the node is reachable again, the button *Chat herladen* (reload chat) becomes active. If the chat was still open somewhere, on another phone or as an app on your home screen, that page loads itself again as soon as you look at it. While you are typing or another screen is open, such as Settings, it waits. Your settings, key and conversations are kept. Messages are in working memory and disappear on restart.
 
 **First start:** connect to the wifi `MC7580-Setup`, go to <http://192.168.4.1> and choose your network. After that the node is reachable at <http://mc7580.local>.
 
@@ -69,7 +69,7 @@ Separate from the settings lock you can set a **login password** (Settings → B
 - After the right password the phone receives a random 16-byte key in a cookie (`mc`, `HttpOnly`, `SameSite=Strict`). The node remembers four of them in flash memory (`/sess`), also after a restart; a fifth phone replaces the oldest.
 - The lock at the top left (visible in the list of groups and messages) only logs out this phone. The phone stays logged in until you tap the lock yourself.
 - Turning the switch off logs out all phones. You can set another password by turning the switch off and on again. After a wrong password a new attempt is only possible after three seconds.
-- **Lost the password?** Unplug the node and plug it in again. For the first five minutes after starting, the login screen shows the button *Wachtwoord resetten* (reset password; tap twice to confirm). That turns the login password off, after which you can set a new one. After those five minutes the button disappears and the node refuses the reset. Within those five minutes anyone on your wifi can do this, so it is meant for a node on a home network.
+- **Lost the password?** Unplug the node and plug it in again. For the first five minutes after that, the login screen shows the button *Wachtwoord resetten* (reset password; tap twice to confirm). That turns the login password off, after which you can set a new one. After those five minutes the button disappears and the node refuses the reset. It is not possible after a normal restart (saving the settings, an update), nor on the open emergency network. So start the node on your own wifi. Within those five minutes anyone on your wifi can do this, so it is meant for a node on a home network.
 - It is still plain http: on your own wifi the password and the cookie can be overheard. It keeps out curious housemates and other devices, not an attacker listening on your network.
 
 ### Requests from other websites (cross-site)
@@ -187,6 +187,27 @@ A background tab does not ask for new messages by itself. When *Browsermeldingen
 
 ## Console
 In Settings turn on the switch **Expert instellingen** and tap *CLI*, *RX-log*, *Log* or *Stats* under *Gereedschap* (tools; below the collapsed groups, not in the Expert group itself). Each button opens a screen of its own with the name in the heading: the command line, the RX log, the live log or the *Ontvangst statistieken* (reception statistics). The cross goes back to the settings. *Update* goes to the page for firmware updates. With Expert on, the things you would otherwise do with `set tx`, `set cad`, `set crosssite` and `lock` appear in the normal groups: *Zendvermogen* (transmit power) and *Kanaal controleren (CAD)* (channel check) under Radio, and a group *Beveiliging* with cross-site protection and the lock (turn on, unlock, change password, turn off). The Expert switch is only remembered in this browser. `help` shows all commands, among them `advert`, `lock`, `unlock`, `get`/`set` for radio settings such as `cad` and `tx`, and `set crosssite on|off` (see [Access and locking](#access-and-locking)).
+
+### CPU load and the two cores
+
+The ESP32-S3 has two cores. The settings show the average of both, over 1, 5 and 15 minutes. The command `cpu` in the console shows them per core:
+
+```
+cpu 1m 2% 5m 2% 15m 3% | kern0 1% kern1 4%
+```
+
+(*kern* is Dutch for core; the numbers are an example.)
+
+| Value | What it is | High? Then look at |
+|---|---|---|
+| `1m` / `5m` / `15m` | average of both cores over 1, 5 and 15 minutes | only `1m` high is a short peak; if all three stay high, something is going on |
+| `kern0` | mostly wifi and network | many requests (several open pages), poor wifi or reconnecting all the time |
+| `kern1` | our own code (`loop()`): radio, messages, saving, display | a busy radio network or a fault in the firmware |
+
+- The web server may run on either core, so an open page can count for both.
+- The values per core are an average over about 1 minute.
+- They are percentages of one core. With `kern1` at 100% and `kern0` at 0% the average shows 50%, so a stuck core looks less bad there than it is. When in doubt, look per core.
+- The node measures 0.1 second every 5 seconds. It can miss a peak shorter than a few seconds.
 
 ## Diagnostics: API pages
 The node has a few pages you can simply open in the browser (replace `<ip>` with your node's address). Useful when something is wrong. `/api` shows this list on the node itself too.
