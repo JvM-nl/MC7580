@@ -2,7 +2,7 @@
 
 **Nederlands** · [English](TECHNISCH.en.md)
 
-Dit document hoort bij de [README](README.md). Daar staat wat MC7580 is en hoe je begint. Hier staat alles voor wie dieper wil: flashen, bouwen, vergrendelen, de console, privacy tot in detail en hoe de privéberichten werken. De code zelf wordt uitgelegd in [CODE.md](CODE.md).
+Dit document hoort bij de [README](README.md). Daar staat wat MC7580 is en hoe je begint. Werkt er iets niet, kijk dan in [PROBLEMEN.md](PROBLEMEN.md). Hier staat alles voor wie dieper wil: flashen, bouwen, vergrendelen, de console, privacy tot in detail en hoe de privéberichten werken. De code zelf wordt uitgelegd in [CODE.md](CODE.md).
 
 - [Flashen en updaten](#flashen-en-updaten)
 - [Bouwen](#bouwen)
@@ -32,7 +32,7 @@ Daarna kun je updaten zonder kabel: open `http://mc7580.local/update` (of het IP
 
 **Noodnetwerk:** valt je wifi weg terwijl de node draait (en inloggen met wachtwoord staat aan), dan komt na ongeveer een minuut het open netwerk `MC7580` op <http://192.168.4.1>. De pagina blijft op slot. Elke 2 minuten zoekt de node je wifi en gaat terug zodra die er is; ntfy en NTP werken in de tussentijd niet.
 
-Maak vóór een update een back-up van je sleutel (Instellingen → sleutel back-up). Een mislukte flash kan de node tijdelijk onbruikbaar maken.
+Maak vóór een update een back-up van je sleutel (Instellingen → tik op je naam → *Private sleutel*). Een mislukte flash kan de node tijdelijk onbruikbaar maken.
 
 ## Bouwen
 GitHub → Actions → **Build MC7580** → Run workflow. Download daarna het artefact `MC7580-heltec-v3`:
@@ -47,8 +47,23 @@ Bij een tag zoals `v3.0` maakt de workflow ook een release met alle beschikbare 
 De V4-bouw (`MC7580_V4` in `platformio.ini`) is gemaakt met de pinnen en de aansturing van de zendversterker uit MeshCore (`variants/heltec_v4/`, overgenomen van MeshCore). Hij is **niet getest op een echte Heltec V4**: dat een V4 hem start, de radio werkt en het scherm aangaat is nog niet gezien. Alleen de variant met OLED is voorbereid, de TFT-variant niet.
 
 Wat anders is dan op de V3:
-- **Zendvermogen:** de V4 heeft een extra versterker. De waarde bij *Zendvermogen* is wat de radiochip uitgeeft; de versterker maakt er meer van. De standaard is daarom **10** (ongeveer 22 dBm bij de antenne volgens MeshCore) in plaats van 22 zoals op de V3. Een hogere waarde stuurt de versterker verder aan; let zelf op de toegestane zendvermogens.
-- **Scherm:** de stroom voor het schermpje (Vext) staat op de V4 aan met een hoog signaal, op de V3 met een laag.
+- **Zendvermogen:** de V4 heeft een extra versterker. De waarde bij *Zendvermogen* is wat de radiochip uitgeeft; de versterker maakt er meer van. De standaard is daarom **10** (ongeveer 21 dBm bij de antenne) in plaats van 22 zoals op de V3. Een hogere waarde stuurt de versterker verder aan; let zelf op de toegestane zendvermogens.
+
+  | Zendvermogen (chip) | Aan de antenne, volgens Heltec (868 MHz) | Gemeten door gebruikers | Stroom bij het zenden |
+  |---|---|---|---|
+  | 1 | 12,2 dBm | 7,0 dBm | |
+  | 5 | 15,8 dBm | 12,2 dBm | |
+  | 10 (standaard) | 21,3 dBm | 20,3 dBm | |
+  | 12 | 23,2 dBm | 22,5 dBm | |
+  | 14 | 24,6 dBm | 24,3 dBm | |
+  | 16 | 26,6 dBm | 25,3 dBm | 468 mA |
+  | 17 | 27,2 dBm | 27,1 dBm | 589 mA |
+  | 18 | 27,9 dBm | 27,3 dBm | 605 mA |
+  | 20 | 28,6 dBm | 27,7 dBm | 709 mA |
+  | 22 (maximum) | 29,0 dBm | 28,4 dBm | 741 mA |
+
+  Boven 17 krijg je dus nauwelijks meer vermogen, maar wel een veel hoger verbruik. De waarden verschillen per bord; welke V4-versie gemeten is, staat er niet bij. Bron: [MeshCore issue 1708](https://github.com/meshcore-dev/MeshCore/issues/1708) en de tabel van Heltec in Meshtastic #8070.
+- **Scherm:** de voeding van het schermpje (Vext) gaat aan met een laag signaal, net als op de V3. Na afloop zet de V4 het scherm alleen in slaapstand; de V3 haalt er ook de voeding af.
 - **Versterker:** de V4.2 en V4.3 hebben een andere versterkerchip. De firmware herkent die zelf bij het opstarten.
 - **Ontvangstversterker:** alleen de V4.3 kan de extra ontvangstversterker (LNA) schakelen. Net als bij MeshCore staat hij **standaard uit**. Aan of uit zet je in de console met `set radio.fem.rxgain on` of `off` (`get radio.fem.rxgain` toont de stand), of met de schakelaar *Ontvangstversterker (V4.3)* bij Instellingen (met Expert aan). De keuze blijft bewaard. Op een V4.2 en op de V3 bestaat die schakelaar niet. Nog niet getest.
 - Onder Instellingen staat bij de versie welk bord het is, en bij de V4 `niet getest op dit bord`.
@@ -79,13 +94,16 @@ Het **lezen** van berichten, gesprekken en adverts is standaard niet beperkt. Wi
 - Kom je niet meer bij de pagina? Open hem via het IP-adres en typ `set crosssite off`
 
 ## Netwerk en internet
-De wifi wordt alleen lokaal gebruikt: de node verbindt met jouw wifi-netwerk en de webpagina is bereikbaar op het lokale netwerk. De pagina laadt niets van buiten (geen externe scripts, lettertypen of afbeeldingen) en berichten lopen uitsluitend via LoRa, niet via internet. Eén uitzondering: tik je zelf op het wereldbolletje achter een naam (of op *Kaart* bij een repeater), dan opent je browser OpenStreetMap in een nieuw tabblad. De pagina zelf maakt die verbinding niet.
+De wifi wordt alleen lokaal gebruikt: de node verbindt met jouw wifi-netwerk en de webpagina is bereikbaar op het lokale netwerk. De pagina laadt niets van buiten (geen externe scripts, lettertypen of afbeeldingen) en berichten lopen uitsluitend via LoRa, niet via internet. Eén uitzondering: tik je zelf op het wereldbolletje achter een naam (of op *Kaart* bij een repeater), dan opent je browser OpenStreetMap in een nieuw tabblad. Hetzelfde geldt voor het pijltje achter het versienummer, onderaan bij Instellingen: dat toont een lijstje met de documenten, en een tik op een ervan opent GitHub. De pagina zelf maakt die verbindingen niet.
 
 Het enige dat de node standaard van internet gebruikt is de **kloksynchronisatie via NTP**, zodat berichten de juiste tijd krijgen (en alleen als jij push aan zet, de ntfy-server die je zelf invult, zie [Meldingen](#meldingen)). Voor de klok worden deze servers gebruikt (Nederlandse tijdservers van SIDN Labs, met de Nederlandse NTP-pool als reserve):
 - `ntppool1.time.nl` en `ntppool2.time.nl` (TimeNL, [time.nl](https://time.nl))
 - `nl.pool.ntp.org` (reserve)
+- **je eigen router**: veel routers, zoals een FRITZ!Box, geven de tijd door in je thuisnetwerk. Dit verkeer gaat niet naar buiten.
 
-Dat is een kleine UDP-aanvraag op poort 123, na het opstarten en daarna regelmatig. Is er geen internet, dan werkt alles gewoon, alleen staat de klok dan op de tijd van je browser (bij het versturen van een bericht) en toont de statusregel een `~` in plaats van een groen vinkje.
+De node vraagt ze één voor één: antwoordt er een niet binnen 20 seconden, dan is de volgende aan de beurt. Na een hele ronde zonder antwoord probeert hij elke 5 minuten de volgende. In het log (filter op *NTP*) staat welke server antwoordde.
+
+Dat is een kleine UDP-aanvraag op poort 123, na het opstarten en daarna regelmatig. Is er geen internet, dan werkt alles gewoon, alleen staat de klok dan op de tijd van je browser (bij het versturen van een bericht) en toont de statusregel een rood kruisje ✗ in plaats van een groen vinkje.
 
 ## Privacy
 **In de node (flash):** je instellingen, inclusief het wifi-wachtwoord (niet via de webpagina op te vragen), de identiteitssleutel, de sleutels van privégroepen, de favorieten, de naam en publieke sleutel van je privégesprekken (maximaal 6) en het slot (alleen als hash). Berichten staan alleen in het werkgeheugen en zijn na een herstart weg.
@@ -138,9 +156,9 @@ Dit is wat er werkelijk over de lucht gaat. Wie vragen heeft over "waarom komt d
 ## Repeaters beheren
 Dit staat standaard uit. Zet bij Instellingen, in de groep *Expert*, *Repeaterbeheer* aan om het tabblad *Repeaters* te zien. Dat werkt los van de Expert-schakelaar.
 
-**Wat het doet.** De node is dan ook een MeshCore-gebruiker die met een repeater praat, zoals de officiële app. Hij logt in met het beheerderswachtwoord, vraagt de status, de buren en de versie op en stuurt opdrachten uit de MeshCore-CLI. De pagina verbergt die opdrachten achter kaarten (identiteit en locatie, radio, gedrag, adverts, contactgegevens, toegang en regio's) en toont per kaart of de wijziging is gelukt. De CLI zelf (chip *CLI*) geeft je de ruwe opdrachtregel, met `help`.
+**Wat het doet.** De node is dan ook een MeshCore-gebruiker die met een repeater praat, zoals de officiële app. Hij logt in met het beheerderswachtwoord, vraagt de status, de buren en de versie op en stuurt opdrachten uit de MeshCore-CLI. De pagina verbergt die opdrachten achter kaarten (identiteit en locatie, radio, gedrag, adverts, contactgegevens, toegang en regio's) en toont per kaart of de wijziging is gelukt. De CLI zelf (chip *CLI*) geeft je de ruwe opdrachtregel. Een repeater kent zelf geen lijst met opdrachten, dus `help` geeft links naar de lijsten van [MeshCore](https://docs.meshcore.io/cli_commands/) en [MCRS](https://github.com/neilalexander/mcrs/blob/main/CONFIG.md).
 
-**Gast of beheerder.** Een status, versie of buren opvragen kan elke repeater met een gastlogin zonder wachtwoord (staat er een gastwachtwoord op, dan lukt dat niet). Instellen kan alleen met het beheerderswachtwoord. Een repeater onthoudt dat je bent ingelogd in zijn werkgeheugen; herstart hij, dan moet je opnieuw inloggen. De pagina vraagt de node zelf welke sessie hij echt heeft, zodra je een repeater opent: staat er *Beheerder ingelogd* (groen), dan klopt dat; is de node niet ingelogd, bijvoorbeeld na een herstart van de node, dan staat er rood *uitgelogd*. Terwijl de node met het bewaarde wachtwoord zelf inlogt, staat er oranje *bezig met inloggen…*. Tik op *Beheerder*: je ziet of je bent ingelogd, of er een wachtwoord bewaard is (••••••••), en je kunt het wachtwoord wijzigen of uitloggen. Uitloggen vergeet alleen de sessie; het bewaarde wachtwoord blijft staan. Opdrachten uit de CLI en de instellingenkaarten gaan alleen weg als de node als beheerder is ingelogd.
+**Gast of beheerder.** Een status, versie of buren opvragen kan elke repeater met een gastlogin zonder wachtwoord (staat er een gastwachtwoord op, dan lukt dat niet). Instellen kan alleen met het beheerderswachtwoord. Een repeater onthoudt dat je bent ingelogd in zijn werkgeheugen; herstart hij, dan moet je opnieuw inloggen. De pagina vraagt de node zelf welke sessie hij echt heeft, zodra je een repeater opent: staat er *Beheerder ingelogd* (groen), dan klopt dat; is de node niet ingelogd, bijvoorbeeld na een herstart van de node, dan staat er rood *uitgelogd*. Terwijl de node met het bewaarde wachtwoord zelf inlogt, staat er oranje *bezig met inloggen…*. Tik op *Beheerder*: onder de naam zie je of je bent ingelogd en of er een wachtwoord bewaard is (*wachtwoord bewaard*), en je kunt het wachtwoord wijzigen of uitloggen. Uitloggen vergeet alleen de sessie; het bewaarde wachtwoord blijft staan. Opdrachten uit de CLI en de instellingenkaarten gaan alleen weg als de node als beheerder is ingelogd.
 
 **Wat niet kan.** Een deel van de opdrachten werkt in de repeater alleen via de seriële poort en niet via de radio: `stats-core`, `stats-radio`, `stats-packets`, `get acl` en `log`. De status uit het tabblad *Status* bevat de meeste getallen die je daarvan zou willen. Meldingen van de repeater (geheugen vol, zond in drukte, radio even doof, interne melding) staan daar ook.
 
@@ -184,7 +202,7 @@ Een tabblad op de achtergrond vraagt zelf niet om nieuwe berichten. Staat *Brows
 | Instellingen, sleutel, favorieten | flash van de node | |
 
 ## Console
-Zet bij Instellingen de schakelaar **Expert instellingen** aan en tik op *CLI*, *RX-log*, *Log* of *Stats* onder *Gereedschap* (onder de ingeklapte groepen, niet in de groep Expert zelf). Elke knop opent een eigen scherm met de naam in het kopje: de opdrachtregel, het RX-log, het live log of de *Ontvangst statistieken*. Het kruisje gaat terug naar de instellingen. *Update* gaat naar de pagina voor firmware-updates. Met Expert aan komen de dingen die je anders met `set tx`, `set cad`, `set crosssite` en `lock` doet in de gewone groepen: *Zendvermogen* en *Kanaal controleren (CAD)* bij Radio, en een groep *Beveiliging* met cross-site bescherming en de vergrendeling (aanzetten, ontgrendelen, wachtwoord wijzigen, uitzetten). De schakelaar Expert wordt alleen in deze browser onthouden. `help` toont alle opdrachten, onder meer `advert`, `lock`, `unlock`, `get`/`set` voor radio-instellingen zoals `cad` en `tx`, en `set crosssite on|off` (zie [Toegang en vergrendelen](#toegang-en-vergrendelen)).
+Zet bij Instellingen de schakelaar **Expert instellingen** aan en tik op *CLI*, *RX-log*, *Log* of *Stats* onder *Gereedschap* (onder de ingeklapte groepen, niet in de groep Expert zelf). Elke knop opent een eigen scherm met de naam in het kopje: de opdrachtregel, het RX-log, het live log of de *Statistieken*. De pijl gaat terug naar de instellingen. In het RX-log tik je op een pakket voor de details (hash, pad, transportcodes); de knop met de schuifjes toont de opties, waaronder *Details altijd tonen* en *Ruwe pakketten bewaren*. *Update* gaat naar de pagina voor firmware-updates. Met Expert aan komen de dingen die je anders met `set tx`, `set cad`, `set crosssite` en `settings.lock` doet in de gewone groepen: *Zendvermogen* en *Kanaal controleren (CAD)* bij Radio, en een groep *Beveiliging* met cross-site bescherming en de vergrendeling (aanzetten, ontgrendelen, wachtwoord wijzigen, uitzetten). De schakelaar Expert wordt alleen in deze browser onthouden. `help` toont alle opdrachten in twee delen. Onder *MeshCore* staan de opdrachten die je ook van een repeater kent, met dezelfde naam: `advert`, `ver`, `reboot` en `get`/`set` voor `tx`, `cad` en `radio.rxgain`. Onder *MC7580* staat wat alleen deze firmware kent, zoals `status`, `rpt`, `set screen`, `settings.lock`, `unlock` en `set crosssite on|off` (zie [Toegang en vergrendelen](#toegang-en-vergrendelen)).
 
 ### CPU-belasting en de twee kernen
 

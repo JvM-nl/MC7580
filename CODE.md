@@ -221,8 +221,8 @@ De node doet voor de pagina wat de officiële MeshCore-app voor een repeater doe
 - `startWifi()`: probeert je wifi (20 seconden). Lukt dat niet, dan start de node de open toegangspunt `MC7580-Setup` voor de eerste instelling. Staat er een wifi-naam in en is er 5 minuten niemand op de setuppagina geweest, dan herstart de node om opnieuw te proberen (bijvoorbeeld na een stroomuitval waarbij de router nog opstart). Staat inloggen aan, dan start de node bij een mislukte start in plaats daarvan het noodnetwerk (zie `fbTick()`).
 - `fbTick()` / `fbStart()` / `fbStop()`: noodnetwerk `MC7580` (open, alleen met inlogwachtwoord). Na 60 s zonder wifi: modus AP+STA, automatisch opnieuw verbinden uit. Elke 120 s een asynchrone scan, alleen als er geen telefoon op het noodnetwerk zit; wordt de opgeslagen wifi gezien dan `WiFi.begin()`, en bij verbinding gaat het noodnetwerk uit (NTP en mDNS opnieuw). Zonder inlogwachtwoord stopt het noodnetwerk. `ap_mode` (setupnetwerk) blijft apart; het "ap"-veld in `/api/state` blijft daaraan gekoppeld.
 - `WiFi.setSleep(false)`: geen wifi-slaapstand, zodat de pagina direct antwoordt.
-- De klok komt van NTP (`ntppool1.time.nl`, enz.; `ntpStart()`). `ntp_ok` wordt alleen gezet als een NTP-server echt antwoordt (terugroepfunctie van SNTP, `ntp_got`), niet omdat de systeemklok gevuld is: die krijgt bij het opstarten al een begindatum. Lukt het niet, dan volgt elke 5 minuten een nieuwe poging en zet `ntpWhy()` de reden in het log. Tot die tijd zet de pagina de klok op de tijd van de telefoon: via `/api/time` (`pending_set_time`) en bij het versturen (`pending_browser_time`).
-- OLED (128×64): toont de eerste 30 seconden de naam, het wifi-netwerk en het IP-adres. De PRG-knop wekt hem weer. Alleen opnieuw tekenen als er iets verandert (`oled_key`), om flikkeren en I²C-verkeer te sparen.
+- De klok komt van NTP (`ntppool1.time.nl`, enz.; `ntpStart()`). `ntp_ok` wordt alleen gezet als een NTP-server echt antwoordt (terugroepfunctie van SNTP, `ntp_got`), niet omdat de systeemklok gevuld is: die krijgt bij het opstarten al een begindatum. Lukt het niet, dan vraagt `ntpStart()` steeds de volgende server uit `ntpName()` (time.nl, de router, pool.ntp.org), de eerste ronde om de 20 seconden en daarna elke 5 minuten; `ntpWhy()` zet na die ronde de reden in het log. Tot die tijd zet de pagina de klok op de tijd van de telefoon: via `/api/time` (`pending_set_time`) en bij het versturen (`pending_browser_time`).
+- OLED (128×64): toont de naam, het wifi-netwerk en het IP-adres, zo lang als `oled_secs` (`set screen`, standaard 30 seconden, 0 = altijd aan). De tijd telt vanaf het einde van `setup()`, dus als de wifi-start klaar is. De PRG-knop wekt hem weer. Alleen opnieuw tekenen als er iets verandert (`oled_key`), om flikkeren en I²C-verkeer te sparen.
 
 ### Beveiliging van de webkant
 - **`host_name` / `hostNorm()` / `hostLoad()` / `hostSave()`**: de hostnaam van de node op het netwerk (`<naam>.local`). Staat in een eigen bestand `/hostname` (leeg of weg = `mc7580`), zodat de opgeslagen instellingen niet veranderen. `hostNorm` laat alleen `a-z`, `0-9` en `-` over. Gebruikt door `WiFi.setHostname`, `MDNS.begin` en het OLED-scherm; de pagina zet hem met de rest van de instellingen en hij werkt na het herstarten. Een naam zonder punt of met `.local` slaagt in `crossSite()`.
@@ -277,6 +277,7 @@ Radio → `logRxRaw` (signaal) → `logRx` (RX-log, kijklijsten) → de mesh ont
 | Inlogwachtwoord (alleen een hash; het bestand bestaat = inloggen aan) en de sleutels van ingelogde telefoons (4 × 16 bytes) | Node, flash | `/loginpw`, `/sess` | ja |
 | Auto-herhalen aan/uit | Node, flash | `/retry` | ja |
 | Pad-hashgrootte (1 tot 3) | Node, flash | `/pathhash` (2 bytes) | ja |
+| Hoe lang het schermpje aan blijft (seconden, 0 = altijd) | Node, flash | `/screen` (3 bytes) | ja |
 | Radio-extra's (zendvermogen, CAD, `crosssite`, versterking: `radio.rxgain`, V4: `radio.fem.rxgain`) | Node, flash | `/radiox` (5 bytes) | ja |
 | Favorieten (groepen) en je eigen lijst met regio's | Node, flash | `/favs.json` | ja |
 | Regio per groep (`gs_name`/`gs_scope`, max `GS_MAX` = 16) | Node, flash | `/gscope` | ja |
@@ -349,7 +350,7 @@ Alles wat de pagina nodig heeft. Alle POST-routes gaan door `denyCross`. Wat ins
 | `GET /api/auth`, `POST /api/login`, `/api/logout`, `/api/loginset` | Inloggen (eigen wachtwoord, los van `settings.lock`). Alle andere routes (behalve `/`, `/ping` en de icoontjes) geven `401` als inloggen aan staat en de cookie `mc` ontbreekt (`denyAuth` bovenaan elke route). In de pagina vangt een omwikkelde `fetch` elke `401` op en toont `#lgn`; `#lkb` is het slot links boven |
 | `GET /api/log?after=`, `GET /api/rx`, `POST /api/cmd` | De console: log, RX-log en opdrachten |
 | `GET /api/rxraw?after=`, `POST /api/rxraw` | Ruwe pakketten voor de JSON-export van de RX-log; aan of uit (`on=1`/`0`), standaard uit |
-| `GET /api/hops`, `POST /api/hops` | Scherm Ontvangst statistieken: tellers per repeater; POST wist ze |
+| `GET /api/hops`, `POST /api/hops` | Scherm Statistieken: tellers per repeater; POST wist ze |
 | `GET /api` | Overzicht van de diagnose-routes. Staat **bewust als laatste**, anders vangt hij ook de routes eronder af |
 | `/update` | De pagina komt uit `app/update_page.h` (een eigen pagina die vóór die van de bibliotheek wordt geregistreerd); het uploaden zelf (POST) doet AsyncElegantOTA. Achter `otaGate`: alleen als de node niet vergrendeld is, je ingelogd bent en het verzoek niet van een andere site komt. De pagina rekent de MD5 zelf uit (de bibliotheek eist die), controleert dat het bestand met de byte `0xE9` begint, volgt de voortgang en wacht met `/ping` tot de node weer terug is |
 
@@ -368,12 +369,13 @@ Het script is geordend op onderwerp. Zoek op deze namen:
 | **Ophalen** | `poll()` (berichten), `state()` (status elke 5 s, bij stilte 15 s), `refreshSeen()` (elke 15 s), `tick()` zet het ritme |
 | **Geschiedenis op de telefoon** | `histGet`, `remember`, `renderArch`: elk gezien bericht wordt bewaard, zodat na een herstart van de node de oude berichten uit de telefoon komen |
 | **Gelezen en "NIEUW"** | `rm`, `readTick`, `markNew`, `nwUpdate`: de lijn "NIEUW" boven het eerste ongelezen bericht en de knop die ernaartoe springt |
+| **Terugscrollen** | `fdUp`: de zwevende datum tijdens het scrollen; `dnUp`: het pijltje naar beneden met het aantal ongelezen berichten eronder. Alleen op de telefoon, zonder verkeer |
 | **Groepenlijst** | `favs`, `cur`, `seen`, `buildInto`, `openDD`, `closeDD`, `doSwitch`, `toggleFav`, `forget` |
 | **Berichtenlijst** | `dm`, `buildDm`, `dmLoad`, `dmStart`, `dmCatch`, `openNew`, `dmDel`, `dmRetry`, `dmMark` |
 | **Adverts** | `adv`, `advSync`, `openAdv`, `advAutoSend` |
 | **Kop** | `chips()` (de twee capsules Groepen/Berichten of de naam van het gesprek), `unreadElsewhere()`, `groupsUnread()`, `dmUnreadTotal()` |
 | **Schermen over de pagina** | `openOv(titel, knoop, modus, thuis)`, `hideOv`, `ovBack` (waar je naar terugkeert) |
-| **Gebaren** | de IIFE bij "swipes": links op een bericht = antwoorden; rechts in een chat = naar de lijst; in de lijsten (telefoon) Groepen naar links = Berichten, Berichten naar rechts = Groepen. De eerste 24 px van het scherm blijven voor iOS |
+| **Gebaren** | de IIFE bij "swipes": links op een bericht = antwoorden; rechts in een chat = naar de lijst; in de lijsten (telefoon) Groepen naar links = Berichten, Berichten naar rechts = Groepen. De twee lijsten liggen als pagina's naast elkaar (`pgPeek`, `pgGo`). In een browser blijven de eerste 24 px van het scherm voor iOS |
 | **Toetsenbord** | `fit()` en `follow()` laten de pagina meegroeien met `visualViewport` |
 | **Console** | `conOpen`, `logPoll`, `rxPoll`, `cliAdd` |
 | **Sleutel** | `openIdentity` (back-up en herstel) |
@@ -410,7 +412,7 @@ Op een telefoon is een lijst een **blad** (`#dd`, "sheet") dat van onderaf omhoo
 In de brede weergave ligt onderaan de lijst niets bovenop: de rijen schuiven onder de afgeronde hoek van de kolom door, en het laatste vlak (`.ddg.fill`) loopt door tot de voet van de kolom en heeft daar zijn eigen ronde hoeken.
 
 ### Schermen over de pagina (`openOv`)
-Instellingen, nieuw bericht, adverts, nieuwe groep en contactkaart zijn één mechanisme: een scherm over de pagina met titel en sluitknop. Een `history`-regel zorgt dat de veegbeweging "terug" van de telefoon het scherm sluit in plaats van de pagina te verlaten. `ovBack` onthoudt welke lijst open stond toen je op het tandwiel tikte, zodat je daar weer uitkomt. Sluit je Adverts met het kruisje, dan sluit alles ineens (een dubbele sprong terug).
+Instellingen, nieuw bericht, adverts, nieuwe groep en contactkaart zijn één mechanisme: een scherm over de pagina met titel en sluitknop. In een browser zorgt een `history`-regel dat de veegbeweging "terug" van de telefoon het scherm sluit in plaats van de pagina te verlaten. Als app op het beginscherm van een iPhone is er geen geschiedenis (`HIS`); daar handelt de pagina de veeg vanaf de linkerrand zelf af. `ovBack` onthoudt welke lijst open stond toen je op het tandwiel tikte, zodat je daar weer uitkomt. Sluit je Adverts met het kruisje, dan sluit alles ineens (een dubbele sprong terug).
 
 ### Veilig tonen
 Tekst van anderen gaat nooit als HTML de pagina in. `mk()` maakt elementen met `textContent`, en links worden uit gewone tekst opgebouwd. Een bericht kan dus geen script of opmaak injecteren. Namen die in de URL of in `localStorage` terechtkomen worden opgeschoond (`cleanList`, `normN`).

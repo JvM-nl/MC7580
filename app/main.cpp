@@ -134,13 +134,31 @@ class LogPrint : public Print {
  public:
   using Print::write;
   size_t write(uint8_t c) override { return write(&c, 1); }
-  size_t write(const uint8_t* b, size_t n) override {
-    Serial.write(b, n);
+  size_t write(const uint8_t* b, size_t n) override {   // every line starts with the seconds since the start: [75s]
+    char pre[16];
+    int pn = snprintf(pre, sizeof(pre), "[%us] ", (unsigned)(millis() / 1000));
+    size_t from = 0;
+    for (size_t i = 0; i < n; i++) {
+      if (bol_ser && b[i] != '\n' && b[i] != '\r') {
+        if (i > from) Serial.write(b + from, i - from);
+        Serial.write((const uint8_t*)pre, pn);
+        from = i;
+      }
+      bol_ser = b[i] == '\n' || (bol_ser && b[i] == '\r');
+    }
+    if (n > from) Serial.write(b + from, n - from);
     portENTER_CRITICAL(&log_mux);
-    for (size_t i = 0; i < n; i++) log_buf[(log_total++) % LOG_SIZE] = (char)b[i];
+    for (size_t i = 0; i < n; i++) {
+      if (bol_buf && b[i] != '\n' && b[i] != '\r')
+        for (int k = 0; k < pn; k++) log_buf[(log_total++) % LOG_SIZE] = pre[k];
+      bol_buf = b[i] == '\n' || (bol_buf && b[i] == '\r');
+      log_buf[(log_total++) % LOG_SIZE] = (char)b[i];
+    }
     portEXIT_CRITICAL(&log_mux);
     return n;
   }
+ private:
+  bool bol_ser = true, bol_buf = true;   // at the beginning of a line
 };
 static LogPrint DLOG;
 
@@ -151,7 +169,7 @@ static float cpu_core[2] = {0, 0};        // percent busy per core, 1 minute ave
 
 /* ------------------------------ CONFIGURATION ------------------------------ */
 
-#define FIRMWARE_VER_TEXT "MC7580 v4.3"
+#define FIRMWARE_VER_TEXT "MC7580 v4.4"
 #ifndef GIT_COMMIT
   #define GIT_COMMIT "onbekend"      // set by scripts/progname.py
 #endif
@@ -1021,24 +1039,26 @@ static void pushTask(void*) {
     if (code >= 200 && code < 300) strcpy(push_res, "ok");
     else if (code <= 0) strcpy(push_res, "geen verbinding");
     else snprintf(push_res, sizeof(push_res), "fout %d", code);
-    DLOG.printf("[%us] push: %s (%d%s%s)\n", (unsigned)(millis() / 1000), push_res, code, code < 0 ? " " : "", code < 0 ? HTTPClient::errorToString(code).c_str() : "");
+    DLOG.printf("push: %s (%d%s%s)\n", push_res, code, code < 0 ? " " : "", code < 0 ? HTTPClient::errorToString(code).c_str() : "");
     vTaskDelay(pdMS_TO_TICKS(1500));   // do not flood the server
   }
   vTaskDelete(NULL);
 }
 static void pushSend(const char* txt) {
-  if (!push_on || WiFi.status() != WL_CONNECTED) return;
-  bool start = false;
+  if (!push_on) return;
+  if (WiFi.status() != WL_CONNECTED) { DLOG.println("push: overgeslagen, geen wifi"); return; }
+  bool start = false, full = false;
   portENTER_CRITICAL(&push_mux);
   if (push_qn < 4) {
     strncpy(push_q[push_qn].txt, txt, sizeof(push_q[0].txt) - 1);
     push_q[push_qn].txt[sizeof(push_q[0].txt) - 1] = 0;
     push_qn++;
-  }
+  } else full = true;
   if (!push_busy) { push_busy = true; start = true; }
   portEXIT_CRITICAL(&push_mux);
+  if (full) DLOG.println("push: overgeslagen, er wachten er al vier");
   if (start && xTaskCreate(pushTask, "push", 10240, NULL, 1, NULL) != pdPASS) {
-    DLOG.printf("[%us] push: taak starten mislukt (heap %u)\n", (unsigned)(millis() / 1000), (unsigned)ESP.getFreeHeap());
+    DLOG.printf("push: overgeslagen, te weinig geheugen (%u vrij)\n", (unsigned)ESP.getFreeHeap());
     portENTER_CRITICAL(&push_mux);
     push_busy = false;
     push_qn = 0;
@@ -1483,7 +1503,8 @@ protected:
   bool shouldAutoAddContactType(uint8_t type) const override { return false; }
   void onDiscoveredContact(ContactInfo& contact, bool is_new, uint8_t path_len, const uint8_t* path) override {
     adv_all++;
-    DLOG.printf("[%us] advert %s type %u hops %u\n", (unsigned)(millis() / 1000), contact.name, contact.type, path_len & 63);
+    DLOG.printf("advert van %s: %s, %u hop%s\n", contact.name, contact.type == ADV_TYPE_CHAT ? "persoon" : contact.type == ADV_TYPE_REPEATER ? "repeater" : contact.type == ADV_TYPE_ROOM ? "room" : "overig",
+                path_len & 63, (path_len & 63) == 1 ? "" : "s");
     if (contact.type == ADV_TYPE_REPEATER) { adv_rep++; repAdd(contact.id.pub_key, contact.name); }
     else if (contact.type == ADV_TYPE_CHAT) adv_chat++;
     if (contact.type == ADV_TYPE_NONE) return;
@@ -1689,7 +1710,7 @@ protected:
 
   // packet really left the radio -> "transmitted"
   void logTx(mesh::Packet* packet, int len) override {
-    DLOG.printf("[%us] tx %dB\n", (unsigned)(millis() / 1000), len);
+    DLOG.printf("tx %dB\n", len);
     uint32_t id = findTrack(packet);
     if (id) {
       markMsg(id, 1, false, 0);
@@ -1702,7 +1723,7 @@ protected:
     lora_rssi = rssi;
     lora_rx_ms = millis() ? millis() : 1;
     rxRawAdd(snr, raw, len);   // only does something while the RX-log export is switched on
-    DLOG.printf("[%us] rx %dB snr %.1f rssi %d\n", (unsigned)(millis() / 1000), len, snr, (int)rssi);
+    DLOG.printf("rx %dB snr %.1f rssi %d\n", len, snr, (int)rssi);
     airAdd(_radio->getEstAirtimeFor(len));
   }
 
@@ -2401,18 +2422,51 @@ static bool connectWifi() {
 // Internet time. The system clock is also set at boot (a start date), by the phone and by a restored backup,
 // so "the clock has a valid time" says nothing about NTP: only this callback does.
 static volatile bool ntp_got = false;   // an NTP server answered; handled in loop()
+// One server at a time, the next one at every attempt: so it is known who answered, and one silent server never holds up the others.
+// The second one is the router itself: many routers (FRITZ!Box, for one) hand out the time at home, also where the internet time is blocked.
+static char ntp_gw[16] = "";             // the router's address; SNTP keeps the pointer, so it has to stay
+static uint8_t ntp_try = 0;              // which one is being asked now
+static uint32_t ntp_at = 0;              // when that one was asked
+static const char* ntpName(uint8_t i) {
+  switch (i & 3) {
+    case 0: return "ntppool1.time.nl";
+    case 1: return ntp_gw[0] ? ntp_gw : "ntppool2.time.nl";
+    case 2: return "nl.pool.ntp.org";
+    default: return "ntppool2.time.nl";
+  }
+}
 static void ntpStart() {
+  IPAddress g = WiFi.gatewayIP();
+  sntp_stop();                           // before the address may change
+  if (g[0]) snprintf(ntp_gw, sizeof(ntp_gw), "%u.%u.%u.%u", g[0], g[1], g[2], g[3]);
+  else ntp_gw[0] = 0;
   sntp_set_time_sync_notification_cb([](struct timeval*) { ntp_got = true; });
-  configTime(0, 0, "ntppool1.time.nl", "ntppool2.time.nl", "nl.pool.ntp.org");
+  configTime(0, 0, ntpName(ntp_try));
+  ntp_at = millis();
 }
 static void ntpWhy(void*) {   // a task of its own: a failing DNS lookup takes seconds, and the radio must not wait for it
   IPAddress ip;
-  if (WiFi.hostByName("ntppool1.time.nl", ip) != 1) DLOG.println("NTP: geen tijd van internet: wifi verbonden, maar geen DNS (geen internet?)");
-  else DLOG.println("NTP: geen tijd van internet: DNS werkt, maar de NTP-server antwoordt niet (UDP 123 geblokkeerd?)");
+  if (WiFi.hostByName("ntppool1.time.nl", ip) != 1) DLOG.println("NTP: nog geen tijd: wifi verbonden, maar geen DNS (geen internet?)");
+  else DLOG.println("NTP: nog geen tijd: DNS werkt, maar geen server antwoordt, ook de router niet (UDP 123 geblokkeerd?)");
   vTaskDelete(NULL);
 }
 
-// the wifi driver tells why a connection failed; the page turns it into a sentence (only while the node is on its own network)
+// the wifi driver tells why a connection failed; the page turns it into a sentence (only while the node is on its own network), the log keeps it too
+static volatile uint8_t wifi_code = 0;                     // the driver's own number, for the log
+static volatile bool wifi_up = false, wifi_was = false;    // connected now / has been connected since the start
+static const char* wifiReason(uint8_t c) {
+  switch (c) {
+    case 0: return "de router antwoordt niet";
+    case WIFI_REASON_NO_AP_FOUND: return "netwerk niet gevonden (naam, afstand of alleen 5 GHz)";
+    case WIFI_REASON_BEACON_TIMEOUT: return "de router is niet meer te horen";
+    case WIFI_REASON_AUTH_EXPIRE: case WIFI_REASON_AUTH_FAIL: case WIFI_REASON_MIC_FAILURE:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: case WIFI_REASON_HANDSHAKE_TIMEOUT: return "geweigerd door de router, meestal een fout wachtwoord";
+    case WIFI_REASON_ASSOC_TOOMANY: return "er zitten al te veel apparaten op de router";
+    case 210: case 211: return "de beveiliging past niet (zet de router op WPA2 of WPA2/WPA3)";
+    case 212: return "het signaal is te zwak";
+    default: return "de router verbrak de verbinding";
+  }
+}
 static void wifiWhyInit() {
   WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
     uint8_t why = info.wifi_sta_disconnected.reason;
@@ -2421,27 +2475,37 @@ static void wifiWhyInit() {
     else if (why == WIFI_REASON_AUTH_EXPIRE || why == WIFI_REASON_AUTH_FAIL || why == WIFI_REASON_MIC_FAILURE ||
              why == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || why == WIFI_REASON_HANDSHAKE_TIMEOUT) wifi_why = 2;
     else if (!wifi_why) wifi_why = 3;
+    wifi_code = why;
+    if (wifi_up) {   // only the moment it goes: the driver tries again every few seconds and says the same each time
+      wifi_up = false;
+      DLOG.printf("wifi: verbinding weg, %s (code %u)\n", wifiReason(why), why);
+    }
   }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-  WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) { wifi_why = 0; }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+  WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+    wifi_why = 0;
+    if (wifi_was && !wifi_up) DLOG.println("wifi: weer verbonden");
+    wifi_up = wifi_was = true;
+  }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
 }
 
 static void startWifi() {
   wifiWhyInit();
   if (connectWifi()) {
-    DLOG.printf("wifi connected: %s\n", WiFi.localIP().toString().c_str());
+    DLOG.printf("wifi: verbonden, adres %s, signaal %d dBm\n", WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
     ntpStart();
     MDNS.begin(host_name);   // http://<host>.local
   } else {
-    DLOG.println("no wifi: starting setup access point");
+    if (!prefs.ssid[0]) DLOG.println("wifi: nog niet ingesteld");
+    else DLOG.printf("wifi: verbinden lukt niet, %s (code %u)\n", wifiReason(wifi_code), wifi_code);
     ap_mode = true;
     scanNetworks();
     WiFi.mode(WIFI_AP);
     WiFi.softAP(AP_SSID);   // open network, only meant for first-time setup
-    DLOG.printf("AP %s at %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
+    DLOG.printf("wifi: eigen netwerk %s aan, open http://%s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
   }
 }
 
-// ---- OLED (128x64, I2C): shows the wifi name and ip address for the first 30 s after start ----
+// ---- OLED (128x64, I2C): shows the wifi name and ip address after start, for as long as set (oled_secs) ----
 #define OLED_ADDR   0x3C
 #define OLED_RESET  21
 #ifdef HELTEC_LORA_V4
@@ -2450,12 +2514,30 @@ static void startWifi() {
   #define HW_TESTED true
 #endif
 #define OLED_VEXT   36          // the pin that powers the display (and other extras)
-#ifdef HELTEC_LORA_V4
-  #define OLED_VEXT_ON  HIGH    // Heltec V4: HIGH = on
-#else
-  #define OLED_VEXT_ON  LOW     // Heltec V3: LOW = on
-#endif
-#define OLED_SECS   30
+#define OLED_VEXT_ON  LOW       // LOW = on, on the V3 and on the V4
+// how long the display stays on, in seconds (0 = always). A file of its own: a fixed marker and the value, low byte first
+#define OLED_FILE   "/screen"
+static const uint16_t OLED_CHOICES[] = {10, 30, 60, 300, 0};   // the page offers the same list (f_os)
+static volatile uint16_t oled_secs = 30;
+static bool oledSecsOk(long v) {
+  for (uint16_t c : OLED_CHOICES) if (v == (long)c) return true;
+  return false;
+}
+static bool oledSave() {
+  uint8_t b[3] = {0x53, (uint8_t)(oled_secs & 0xFF), (uint8_t)(oled_secs >> 8)};
+  return fileSave(OLED_FILE, b, sizeof(b));
+}
+static void oledLoad() {
+  File f = SPIFFS.open(OLED_FILE, "r");
+  if (!f) return;
+  uint8_t b[3];
+  if (f.read(b, sizeof(b)) == sizeof(b) && b[0] == 0x53) {
+    uint16_t v = b[1] | (b[2] << 8);
+    if (oledSecsOk(v)) oled_secs = v;
+  }
+  f.close();
+}
+static String oledSecsText() { return oled_secs ? String((unsigned)oled_secs) + " seconden" : String("altijd aan"); }
 static Adafruit_SSD1306 oled(128, 64, &Wire, OLED_RESET);
 static bool oled_on = false;
 static bool oled_ready = false;           // wifi start-up has finished
@@ -2476,7 +2558,9 @@ static void oledOn() {
 static void oledOff() {
   if (!oled_on) return;
   oled.ssd1306_command(SSD1306_DISPLAYOFF);
+#ifndef HELTEC_LORA_V4          // the V4 only puts the display to sleep and leaves this power on, as MeshCore does
   digitalWrite(OLED_VEXT, !OLED_VEXT_ON);
+#endif
   oled_on = false;
 }
 
@@ -2511,7 +2595,7 @@ static void oledDraw() {
 
 static void oledInit() {
   oledOn();
-  oled_until = millis() + OLED_SECS * 1000UL;
+  oled_until = millis() + oled_secs * 1000UL;
   pinMode(0, INPUT_PULLUP);   // PRG button wakes the display again
   if (oled_on) {
     oled.clearDisplay();
@@ -2528,11 +2612,11 @@ static void oledTick() {
   last = millis();
   if (oled_wake || digitalRead(0) == LOW) {
     oled_wake = false;
-    oled_until = millis() + OLED_SECS * 1000UL;
+    oled_until = millis() + oled_secs * 1000UL;
     oledOn();
   }
   if (!oled_on) return;
-  if ((int32_t)(millis() - oled_until) > 0) { oledOff(); return; }
+  if (oled_secs && (int32_t)(millis() - oled_until) > 0) { oledOff(); return; }
   oledDraw();
 }
 
@@ -2670,8 +2754,13 @@ static void loginHash(const char* pw, uint8_t* out) {
   String s = String("dwst-login:") + pw;
   mesh::Utils::sha256(out, 32, (const uint8_t*)s.c_str(), s.length());
 }
-static void saveSess() {
-  fileSave(SESS_FILE, sess, sizeof(sess));
+// the keys count at once (they are in RAM); writing them takes a moment, so loop() does that after the answer has gone out
+static volatile uint32_t sess_save_at = 0;
+static void saveSess() { sess_save_at = (millis() + 400) | 1; }
+static void sessTick() {
+  if (!sess_save_at || (int32_t)(millis() - sess_save_at) < 0) return;
+  sess_save_at = 0;
+  if (login_on) fileSave(SESS_FILE, sess, sizeof(sess));
 }
 static void loadLogin() {
   File f = SPIFFS.open(LOGIN_FILE, "r");
@@ -2693,6 +2782,7 @@ static void setLogin(bool on, const char* pw) {   // switching it signs every ph
   } else {
     memset(login_hash, 0, sizeof(login_hash));
     SPIFFS.remove(LOGIN_FILE);
+    sess_save_at = 0;
     SPIFFS.remove(SESS_FILE);
   }
 }
@@ -2914,49 +3004,61 @@ static String runCmd(String c) {
   String o;
   if (c == "help" || c == "?") {
     o =
-      "help                  deze lijst\n"
-      "status                overzicht van de node\n"
-      "advert                eigen advert sturen\n"
-      "msgs                  aantal berichten\n"
-      "radio                 radio en drukte\n"
-      "wifi                  wifi-gegevens\n"
-      "heap                  geheugen\n"
-      "flash                 flashgebruik\n"
-      "cpu                   processorbelasting\n"
-      "uptime                looptijd\n"
-      "version               versie en bouwtijd\n"
-      "display               scherm 30 s aan\n"
-      "clear                 scherm leegmaken\n"
-      "update                firmware-update\n"
-      "reboot                herstarten\n"
-      "\n"
-      "get tx                zendvermogen (dBm)\n"
-      "set tx N              -9 tot 22 dBm\n"
-      "get cad               CAD aan of uit?\n"
-      "set cad on|off        CAD zetten\n"
-      "get crosssite         stand tonen\n"
-      "set crosssite on|off  stand zetten\n"
-      "get|set radio.rxgain  on|off, radiochip\n"
+      "MESHCORE\n"
+      "dezelfde opdrachten als op een repeater\n"
+      "  advert              eigen advert sturen\n"
+      "  ver                 versie en bouwtijd\n"
+      "  reboot              herstarten\n"
+      "  get|set tx N        vermogen, -9 tot 22 dBm\n"
+      "  get|set cad         on|off, eerst luisteren\n"
+      "  get|set radio.rxgain\n"
+      "                      on|off, radiochip\n"
 #ifdef HELTEC_LORA_V4
-      "get|set radio.fem.rxgain\n"
+      "  get|set radio.fem.rxgain\n"
       "                      on|off, versterker V4.3\n"
 #endif
-      "dmack [+/-ms]         wachttijd op een ACK\n"
-      "dmwacht [+/-ms]       extra wachttijd (1000)\n"
       "\n"
-      "settings.lock         stand van het slot\n"
-      "settings.lock on <ww> vergrendelen\n"
-      "settings.lock pw <ww> nieuw wachtwoord\n"
-      "settings.lock off     slot uitzetten\n"
-      "unlock <ww>           10 min ontgrendelen\n"
+      "MC7580: OVERZICHT\n"
+      "  status              alles in een keer\n"
+      "  radio               radio en drukte\n"
+      "  wifi                wifi-gegevens\n"
+      "  msgs                aantal berichten\n"
+      "  uptime              looptijd\n"
+      "  cpu                 processorbelasting\n"
+      "  heap                geheugen\n"
+      "  flash               flashgebruik\n"
       "\n"
-      "rpt                   repeater testen\n"
-      "rpt list              gehoorde repeaters\n"
-      "rpt ping X [2]        direct bereik\n"
-      "rpt login X [ww]      inloggen\n"
-      "rpt status X          status opvragen\n"
-      "rpt nb X [van]        buren, 6 per keer\n"
-      "rpt cmd X ..          opdracht sturen\n"
+      "MC7580: INSTELLEN\n"
+      "  get|set crosssite   on|off, lezen door\n"
+      "                      andere websites\n"
+      "  get|set screen      10|30|60|300 sec,\n"
+      "                      0 = altijd aan\n"
+      "  dmack [+/-ms]       wachttijd op een ACK\n"
+      "  dmwacht [+/-ms]     extra wachttijd (1000)\n"
+      "\n"
+      "MC7580: SLOT\n"
+      "  settings.lock       stand van het slot\n"
+      "  settings.lock on <ww>\n"
+      "                      vergrendelen\n"
+      "  settings.lock pw <ww>\n"
+      "                      nieuw wachtwoord\n"
+      "  settings.lock off   slot uitzetten\n"
+      "  unlock <ww>         10 min ontgrendelen\n"
+      "\n"
+      "MC7580: REPEATER OP AFSTAND\n"
+      "  rpt                 stand en antwoord\n"
+      "  rpt list            gehoorde repeaters\n"
+      "  rpt ping X [2]      direct bereik\n"
+      "  rpt login X [ww]    inloggen\n"
+      "  rpt status X        status opvragen\n"
+      "  rpt nb X [van]      buren, 6 per keer\n"
+      "  rpt cmd X ..        opdracht sturen\n"
+      "\n"
+      "MC7580: CONSOLE\n"
+      "  help                deze lijst\n"
+      "  clear               scherm leegmaken\n"
+      "  display             schermpje aanzetten\n"
+      "  update              firmware-update\n"
       ;
   } else if (c == "advert") {
     pending_adv = true;   // loop() sends it
@@ -2966,13 +3068,14 @@ static String runCmd(String c) {
     k.trim();
     if (k == "cad") { snprintf(b, sizeof(b), "cad %s\n", cad_on ? "on" : "off"); o = b; }
     else if (k == "tx") { snprintf(b, sizeof(b), "tx %d dbm\n", (int)tx_dbm); o = b; }
+    else if (k == "screen") o = "screen " + oledSecsText() + "\n";
     else if (k == "crosssite") { snprintf(b, sizeof(b), "crosssite %s\n", cross_read ? "on" : "off"); o = b; }
     else if (k == "radio.rxgain") { snprintf(b, sizeof(b), "radio.rxgain %s\n", rx_boost ? "on" : "off"); o = b; }
 #ifdef HELTEC_LORA_V4
     else if (k == "radio.fem.rxgain") { o = board.femLnaControllable() ? (String("radio.fem.rxgain ") + (fem_rx ? "on" : "off") + "\n") : String("radio.fem.rxgain: deze V4 heeft geen schakelbare ontvangstversterker\n"); }
-    else o = "get cad | get tx | get crosssite | get radio.rxgain | get radio.fem.rxgain\n";
+    else o = "get cad | get tx | get screen | get crosssite | get radio.rxgain | get radio.fem.rxgain\n";
 #else
-    else o = "get cad | get tx | get crosssite | get radio.rxgain\n";
+    else o = "get cad | get tx | get screen | get crosssite | get radio.rxgain\n";
 #endif
   } else if (c.startsWith("set ") && isLocked()) {
     o = "vergrendeld: typ eerst unlock <wachtwoord>\n";
@@ -2993,6 +3096,16 @@ static String runCmd(String c) {
       saveRadioX();
       snprintf(b, sizeof(b), "crosssite %s (bewaard)\n", cross_read ? "on" : "off");
       o = b;
+    } else if (key == "screen" && val.length()) {
+      char* endp = NULL;
+      long v = strtol(val.c_str(), &endp, 10);
+      if (endp == val.c_str() || *endp || !oledSecsOk(v)) o = "screen moet 10, 30, 60, 300 of 0 (altijd aan) zijn\n";
+      else {
+        oled_secs = (uint16_t)v;
+        bool ok = oledSave();
+        oled_wake = true;   // loop() turns the display on and starts counting
+        o = "screen " + oledSecsText() + (ok ? " (bewaard)\n" : " (bewaren mislukt)\n");
+      }
     } else if (key == "tx" && val.length()) {
       char* endp = NULL;
       long v = strtol(val.c_str(), &endp, 10);
@@ -3021,16 +3134,16 @@ static String runCmd(String c) {
         snprintf(b, sizeof(b), "radio.fem.rxgain %s (bewaard)\n", fem_rx ? "on" : "off");
         o = b;
       }
-    } else o = "set cad on|off | set tx -9..22 | set crosssite on|off | set radio.rxgain on|off | set radio.fem.rxgain on|off\n";
+    } else o = "set cad on|off | set tx -9..22 | set screen 10|30|60|300|0 | set crosssite on|off | set radio.rxgain on|off | set radio.fem.rxgain on|off\n";
 #else
-    } else o = "set cad on|off | set tx -9..22 | set crosssite on|off | set radio.rxgain on|off\n";
+    } else o = "set cad on|off | set tx -9..22 | set screen 10|30|60|300|0 | set crosssite on|off | set radio.rxgain on|off\n";
 #endif
-  } else if (c == "version") {
+  } else if (c == "ver" || c == "version") {   // ver: the name MeshCore uses
     snprintf(b, sizeof(b), "%s commit %s, gebouwd %lu (unix)\n", FIRMWARE_VER_TEXT, GIT_COMMIT, (unsigned long)BUILD_EPOCH);
     o = b;
   } else if (c == "display") {
     oled_wake = true;
-    o = "scherm gaat aan voor 30 seconden\n";
+    o = "scherm gaat aan (" + oledSecsText() + ")\n";
   } else if (c == "uptime") {
     unsigned u = millis() / 1000;
     snprintf(b, sizeof(b), "%ud %02uh %02um %02us\n", u / 86400, (u / 3600) % 24, (u / 60) % 60, u % 60);
@@ -3080,7 +3193,7 @@ static String runCmd(String c) {
 static const char PAGE_ETAG[] = "\"" __DATE__ " " __TIME__ "\"";
 static void setupWeb() {
   server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
-    DLOG.println("[mc7580] GET /");
+    DLOG.println("web: pagina geopend");
     if (r->header("If-None-Match") == PAGE_ETAG) { r->send(304); return; }   // the browser has this version already
     AsyncWebServerResponse* resp = r->beginResponse(200, "text/html", WEB_PAGE_GZ, WEB_PAGE_GZ_LEN);
     resp->addHeader("Content-Encoding", "gzip");
@@ -3439,6 +3552,7 @@ static void setupWeb() {
     if (lora_rx_ms) j += "\"lr\":" + String((int)lora_rssi) + ",\"ls\":" + String(lora_snr, 1) + ",\"la\":" + String((unsigned)((millis() - lora_rx_ms) / 1000)) + ",";
     j += "\"id\":\"" + String(id) + "\",\"ip\":\"" + ip + "\",";
     j += "\"ph\":" + String(path_hash_bytes) + ",";
+    j += "\"os\":" + String((unsigned)oled_secs) + ",";   // display: seconds, 0 = always on
     j += "\"tx\":" + String((int)tx_dbm) + ",\"cad\":" + String(cad_on ? "true" : "false") + ",\"xs\":" + String(cross_read ? "true" : "false") + ",\"lo\":" + String(lock_on ? "true" : "false") + ",\"li\":" + String(login_on ? "true" : "false") + ",";
 #ifdef HELTEC_LORA_V4
     if (board.femLnaControllable()) j += "\"fe\":" + String(fem_rx ? "true" : "false") + ",";   // only present when the board can switch its receive amplifier
@@ -4212,7 +4326,7 @@ static void setupWeb() {
   });
 
   server.onNotFound([](AsyncWebServerRequest* r) {
-    DLOG.printf("[mc7580] 404 %s\n", r->url().c_str());
+    DLOG.printf("web: bestaat niet (404) %s\n", r->url().c_str());
     if (ap_mode) r->redirect("/");   // captive-portal style
     else r->send(404, "text/plain", "niet gevonden");
   });
@@ -4232,7 +4346,7 @@ static void setupWeb() {
   AsyncElegantOTA.setID("MC7580");
   AsyncElegantOTA.begin(&server);   // firmware upload at /update
   server.begin();
-  DLOG.println("[mc7580] web server started on port 80");
+  DLOG.println("web: pagina is bereikbaar");
 }
 
 /* ------------------------------ ARDUINO ------------------------------ */
@@ -4329,7 +4443,7 @@ static void retryTick() {
       s.tries++;
       s.waiting = false;
       msgRetryInfo(s.id, s.tries, 0);
-      DLOG.printf("[mc7580] auto-repeat %u/%u for message %u\n", s.tries, RETRY_MAX, (unsigned)s.id);
+      DLOG.printf("bericht %u: nog geen repeater gehoord, opnieuw verstuurd (%u van %u)\n", (unsigned)s.id, s.tries, RETRY_MAX);
     }
   }
 }
@@ -4349,7 +4463,7 @@ static void fbStart() {
   fb_scanning = false;
   fb_scan = millis();
   fb_try = 0;
-  DLOG.printf("wifi weg: noodnetwerk %s op %s\n", FB_SSID, WiFi.softAPIP().toString().c_str());
+  DLOG.printf("wifi: al een minuut weg, noodnetwerk %s aan, open http://%s\n", FB_SSID, WiFi.softAPIP().toString().c_str());
 }
 
 static void fbStop(bool connected) {
@@ -4364,7 +4478,7 @@ static void fbStop(bool connected) {
     ntpStart();
     MDNS.end();
     MDNS.begin(host_name);
-    DLOG.println("wifi terug: noodnetwerk uit");
+    DLOG.println("wifi: terug, noodnetwerk uit");
   } else {
     WiFi.begin(prefs.ssid, prefs.pass);   // no open network any more (login password off): try the saved wifi again
   }
@@ -4398,7 +4512,7 @@ static void fbTick() {
     for (int i = 0; i < n; i++) if (WiFi.SSID(i) == prefs.ssid) { found = true; break; }
     WiFi.scanDelete();
     if (found && WiFi.softAPgetStationNum() == 0) {
-      DLOG.println("wifi gezien: verbinden");
+      DLOG.println("wifi: je netwerk is er weer, verbinden");
       WiFi.begin(prefs.ssid, prefs.pass);
       fb_try = now ? now : 1;
     }
@@ -4417,15 +4531,15 @@ void setup() {
   esp_register_freertos_idle_hook_for_cpu(idleHook0, 0);
   esp_register_freertos_idle_hook_for_cpu(idleHook1, 1);
   cpuCalibrate(300);   // 0.3 s of a quiet system = the 100 % idle reference
-  DLOG.println("\n[mc7580] booting " FIRMWARE_VER_TEXT " " GIT_COMMIT);
+  DLOG.println("\nstart " FIRMWARE_VER_TEXT " " GIT_COMMIT);
   {
     esp_reset_reason_t rr = esp_reset_reason();
     const char* rn = rr == ESP_RST_POWERON ? "stroom aan" : rr == ESP_RST_SW ? "software-herstart" : rr == ESP_RST_PANIC ? "CRASH (panic)" :
                      rr == ESP_RST_INT_WDT ? "CRASH (interrupt-watchdog)" : rr == ESP_RST_TASK_WDT ? "CRASH (taak-watchdog)" : rr == ESP_RST_WDT ? "CRASH (watchdog)" :
                      rr == ESP_RST_BROWNOUT ? "spanning te laag (brownout)" : rr == ESP_RST_EXT ? "reset-knop" : rr == ESP_RST_DEEPSLEEP ? "deep sleep" : "onbekend";
-    DLOG.printf("[mc7580] herstart door: %s (code %d)\n", rn, (int)rr);
+    DLOG.printf("herstart door: %s (code %d)\n", rn, (int)rr);
     if ((rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) && crumb_magic == 0xC0FFEE42)
-      DLOG.printf("[mc7580] laatste repeaterstap voor de crash: %u (1 start, 2 contact wisselen, 3 versturen, 4 wachten, 5 antwoord verwerken)\n", (unsigned)crumb_step);
+      DLOG.printf("laatste repeaterstap voor de crash: %u (1 start, 2 contact wisselen, 3 versturen, 4 wachten, 5 antwoord verwerken)\n", (unsigned)crumb_step);
     crumb_magic = 0;
     lreset_open = rr == ESP_RST_POWERON || rr == ESP_RST_EXT;   // the power was off, or somebody pressed the reset button: that person is at the node
   }
@@ -4444,6 +4558,7 @@ void setup() {
   loadConvs();
   loadRetryPrefs();
   loadPathHash();
+  oledLoad();
   loadStore();
   gsLoad();
   loadKeys();
@@ -4474,9 +4589,10 @@ void setup() {
   startWifi();
   if (ap_mode && prefs.ssid[0] && login_on) { ap_mode = false; fbStart(); }   // wifi was not found at start: emergency network instead of the setup network
   oled_ready = true;
+  oled_until = millis() + oled_secs * 1000UL;   // count from here: a slow wifi start must not use up the time the address is shown
   oledDraw();
   setupWeb();
-  DLOG.printf("%s ready, channel %s scope %s\n", FIRMWARE_VER_TEXT, prefs.channel, groupScope(prefs.channel).length() ? groupScope(prefs.channel).c_str() : "(none)");
+  DLOG.printf("klaar, groep %s, regio %s\n", prefs.channel, groupScope(prefs.channel).length() ? groupScope(prefs.channel).c_str() : "geen");
 }
 
 void loop() {
@@ -4486,6 +4602,7 @@ void loop() {
   rtc_clock.tick();
   cpuTick();
   oledTick();
+  sessTick();
   delay(1);   // give the wifi / web tasks and the idle task room; a LoRa packet takes tens of ms anyway
 
   // temperature and battery every 10 s, status line every minute
@@ -4496,12 +4613,14 @@ void loop() {
     bat_mv = (int)board.getBattMilliVolts();
     static uint8_t beat = 0;
     if (beat == 0)   // in the log once a minute: it holds only 6 kB, and the lines that matter must not be pushed out
-      DLOG.printf("[mc7580] up=%us temp=%d.%d bat=%umV mode=%s ip=%s clients=%d heap=%u min=%u msgs=%u\n", (unsigned)(millis() / 1000),
-                    (int)(chip_t10 / 10), (int)(abs((int)chip_t10) % 10), (unsigned)bat_mv,
-                    fb_ap ? "noodnet" : ap_mode ? "AP" : "wifi",
-                    ((ap_mode || fb_ap) ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(),
-                    (ap_mode || fb_ap) ? (int)WiFi.softAPgetStationNum() : (WiFi.status() == WL_CONNECTED ? 1 : 0),
-                    (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)(next_id - 1));
+    {
+      char net[64];
+      if (ap_mode || fb_ap) snprintf(net, sizeof(net), "%s %s, verbonden apparaten: %d", fb_ap ? "noodnetwerk" : "eigen netwerk", WiFi.softAPIP().toString().c_str(), (int)WiFi.softAPgetStationNum());
+      else if (WiFi.status() == WL_CONNECTED) snprintf(net, sizeof(net), "wifi %s %d dBm", WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
+      else strcpy(net, "geen wifi");
+      DLOG.printf("status: %s, chip %d C, accu %u mV, geheugen %u vrij (laagst %u), %u berichten\n", net, (int)(chip_t10 / 10), (unsigned)bat_mv,
+                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)(next_id - 1));
+    }
     beat = (beat + 1) % 6;
   }
 
@@ -4521,7 +4640,7 @@ void loop() {
       uint32_t cur = rtc_clock.getCurrentTime();
       if ((t > cur ? t - cur : cur - t) > 3) {
         rtc_clock.setCurrentTime(t);
-        DLOG.println("NTP: klok gezet via de telefoon (internettijd werkt niet)");
+        DLOG.println("NTP: klok voorlopig gezet via de telefoon");
       }
     }
   }
@@ -4563,7 +4682,7 @@ void loop() {
         the_mesh.trackLast(id);
         msgRetryInfo(id, rt, 0);
         retryAdd(id, text, rt, true);
-        DLOG.printf("[mc7580] repeat by hand %u for message %u\n", (unsigned)rt, (unsigned)id);
+        DLOG.printf("bericht %u: met de hand opnieuw verstuurd (%u)\n", (unsigned)id, (unsigned)rt);
       } else {
         msgRetryInfo(id, rt, 1);
       }
@@ -4721,17 +4840,23 @@ void loop() {
   if (ap_mode && prefs.ssid[0] && millis() > 300000 && millis() - last_web > 300000) ESP.restart();
 
   // clock: only a real answer from an NTP server counts (see ntpStart), never "the clock looks filled in"
-  static uint32_t last_ntp = 0;
+  static uint8_t ntp_n = 0;     // attempts that got no answer
   if (ntp_got) {
     ntp_got = false;
-    rtc_clock.setCurrentTime((uint32_t)time(nullptr));
-    if (!ntp_ok) DLOG.println("NTP: tijd gezet via internet");
-    ntp_ok = true;
-  } else if (!ntp_ok && millis() > 30000 && (last_ntp == 0 || millis() - last_ntp > 300000)) {
-    last_ntp = millis();   // no internet time yet: say why in the log (filter on NTP) and try again every 5 minutes
-    if (WiFi.status() != WL_CONNECTED) DLOG.println("NTP: geen tijd van internet: geen wifi");
+    uint32_t t = (uint32_t)time(nullptr);
+    if (t > 1700000000UL && t < 4000000000UL && t + 86400UL > (uint32_t)BUILD_EPOCH) {   // a router that has no time itself could hand out nonsense: never before this firmware was built
+      rtc_clock.setCurrentTime(t);
+      if (!ntp_ok) DLOG.printf("NTP: tijd gezet via %s (%s)\n", (ntp_try & 3) == 1 && ntp_gw[0] ? "je router" : "internet", ntpName(ntp_try));
+      ntp_ok = true;
+    } else DLOG.printf("NTP: %s geeft een onmogelijke tijd, overgeslagen\n", ntpName(ntp_try));
+  } else if (!ntp_ok && millis() - ntp_at > (ntp_n < 4 ? 20000UL : 300000UL)) {
+    ntp_at = millis();   // no answer: the next server. The first round quickly (20 s each), after that one every 5 minutes. The log says why (filter on NTP).
+    if (WiFi.status() != WL_CONNECTED) { if (ntp_n < 255) ntp_n++; DLOG.println("NTP: nog geen tijd: geen wifi"); }
     else {
-      xTaskCreate(ntpWhy, "ntpwhy", 4096, NULL, 1, NULL);
+      DLOG.printf("NTP: %s antwoordt niet\n", ntpName(ntp_try));
+      if (ntp_n < 255) ntp_n++;
+      if (ntp_n == 4) xTaskCreate(ntpWhy, "ntpwhy", 4096, NULL, 1, NULL);   // everybody was asked once
+      ntp_try++;
       ntpStart();
     }
   }

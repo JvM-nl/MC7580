@@ -11,26 +11,27 @@ static const char UPDATE_PAGE[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <title>MC7580 update</title>
 <style>
 :root{--bg:#f2f2f7;--cd:#fff;--fg:#1b1b1b;--mu:#6b6b6b;--bt:#e5e5ea;--ln:rgba(60,60,67,.18);--ac:#5a55c3;--lk:#5a55c3;--ok:#34c759;--er:#d9372b}
-:root[data-theme=dark]{--lk:#9b97f5;--bg:#000;--cd:#1c1c1e;--fg:#f2f2f7;--mu:#8e8e93;--bt:#2c2c2e;--ln:rgba(255,255,255,.14);--er:#ff6b61}
+:root[data-theme=dark]{--lk:#9b97f5;--bg:#1c1c1e;--cd:#2c2c2e;--fg:#f2f2f7;--mu:#9a9aa2;--bt:#3a3a3c;--ln:rgba(255,255,255,.14);--er:#ff6b61}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 -apple-system,system-ui,sans-serif;min-height:100vh;padding:max(16px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom))}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 -apple-system,system-ui,sans-serif;min-height:100vh;padding:max(10px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom))}
 main{max-width:480px;margin:0 auto}
-header{display:flex;align-items:center;justify-content:space-between;margin:0 0 18px}
+header{display:flex;align-items:center;justify-content:space-between;margin:0 0 14px}
 header h1{font-size:17px;font-weight:600;margin:0}
-#x{width:40px;height:40px;border-radius:50%;border:0;background:var(--bt);color:var(--fg);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
-.sp{width:40px}
-.card{background:var(--cd);border-radius:18px;padding:4px 16px;margin:0 0 12px}
-.row{display:flex;justify-content:space-between;gap:12px;padding:13px 0;font-size:15px}
+#x,#q{width:40px;height:40px;border-radius:50%;border:1px solid rgba(0,0,0,.07);background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(255,255,255,.6) 60%,rgba(255,255,255,.8)),rgba(235,235,240,.7);box-shadow:inset 0 1px 0 #fff,0 4px 14px rgba(0,0,0,.1);color:var(--fg);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+:root[data-theme=dark] :is(#x,#q){border-color:rgba(255,255,255,.13);background:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.03) 55%,rgba(255,255,255,.07)),rgba(40,40,44,.7);box-shadow:inset 0 1px 0 rgba(255,255,255,.34),0 4px 14px rgba(0,0,0,.4)}
+#q.on{color:var(--lk)}
+.card{background:var(--cd);border-radius:22px;padding:0 18px;margin:0 0 12px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:56px;font-size:17px}
 .row+.row{border-top:.5px solid var(--ln)}
-.row span:last-child{color:var(--mu);text-align:right}
-#drop{display:block;background:var(--cd);border-radius:18px;padding:26px 16px;text-align:center;border:1.5px dashed var(--ln);cursor:pointer}
+.row span:last-child{font-size:16px;color:var(--mu);text-align:right}
+#drop{display:block;background:var(--cd);border-radius:22px;padding:28px 18px;text-align:center;border:1.5px dashed var(--ln);cursor:pointer}
 #drop.on{border-color:var(--ac)}
 #drop svg{color:var(--mu)}
 #drop b{font-weight:400;color:var(--lk);white-space:nowrap}
-#drop small{display:block;color:var(--mu);font-size:13px;margin-top:4px}
-#fn{font-size:15px;margin-top:8px;word-break:break-all}
-.note{font-size:13px;color:var(--mu);margin:12px 4px 0}
-.pan{background:var(--cd);border-radius:18px;padding:16px}
+#drop small{display:block;color:var(--mu);font-size:13px;margin-top:4px}@media(hover:none){#drop small{display:none}}   /* no dragging on a phone */
+#fn{font-size:16px;margin-top:8px;word-break:break-all}
+.note{font-size:12px;line-height:1.5;color:var(--mu);margin:10px 20px 0}#s2 .note{font-size:14px}
+.pan{background:var(--cd);border-radius:22px;padding:18px}
 .bar{height:8px;border-radius:4px;background:var(--bt);overflow:hidden;margin:10px 0 8px}
 .bar i{display:block;height:100%;width:0;background:var(--ok);border-radius:4px;transition:width .2s}
 .cap{display:flex;justify-content:space-between;font-size:13px;color:var(--mu)}
@@ -38,7 +39,7 @@ header h1{font-size:17px;font-weight:600;margin:0}
 .done .ck{width:46px;height:46px;border-radius:50%;background:var(--ok);margin:0 auto 10px;display:flex;align-items:center;justify-content:center;color:#fff}
 .done h2{font-size:17px;font-weight:600;margin:0}
 .done p{font-size:14px;color:var(--mu);margin:6px 0 0}
-.btn{display:flex;width:100%;height:48px;border-radius:24px;border:0;margin-top:14px;align-items:center;justify-content:center;font-size:17px;cursor:pointer;background:var(--ac);color:#fff}
+.btn{display:flex;width:100%;height:50px;border-radius:25px;border:0;margin-top:14px;align-items:center;justify-content:center;font-size:17px;cursor:pointer;background:var(--ac);color:#fff}
 .btn.off{background:var(--bt);color:var(--mu)}
 .btn.sec{background:var(--bt);color:var(--fg)}
 #er{min-height:20px;color:var(--er);font-size:14px;margin:10px 4px 0}
@@ -46,12 +47,12 @@ header h1{font-size:17px;font-weight:600;margin:0}
 </style>
 <script>(function(){var t;try{t=localStorage.getItem("dwst_theme")}catch(e){}if(t!=="dark"&&t!=="light")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t})()</script>
 </head><body><main>
-<header><button id="x" type="button" aria-label="Terug naar de chat" data-ia="back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h1 data-i="h">Firmware-update</h1><span class="sp"></span></header>
+<header><button id="x" type="button" aria-label="Terug naar de chat" data-ia="back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h1 data-i="h">Firmware-update</h1><button id="q" type="button" aria-label="Uitleg" data-ia="exp"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.6a2.45 2.45 0 1 1 3.6 2.15c-.8 .45 -1.2 .95 -1.2 1.85"/><circle cx="12" cy="16.6" r=".65" fill="currentColor"/></svg></button></header>
 <div class="card"><div class="row"><span data-i="cur">Nu geïnstalleerd</span><span id="vc">...</span></div><div class="row"><span data-i="blt">Gebouwd</span><span id="vb">...</span></div></div>
 <section id="s1">
 <label id="drop" for="fi"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 18v-6M9.5 14.5L12 12l2.5 2.5"/></svg><div id="fn" data-ih="pick"></div></label>
 <input type="file" id="fi" accept=".bin,application/octet-stream" hidden>
-<div class="note" data-i="n1">Na het uploaden controleert de node het bestand en start zichzelf opnieuw op. Instellingen blijven bewaard. De node vergeet de berichten; wat je op dit apparaat al hebt gelezen, blijft hier staan.</div>
+<div class="note" id="n1" data-i="n1" hidden>Na het uploaden controleert de node het bestand en start zichzelf opnieuw op. Instellingen blijven bewaard. De node vergeet de berichten; wat je op dit apparaat al hebt gelezen, blijft hier staan.</div>
 </section>
 <section id="s2" hidden><div class="pan"><div class="cap" style="font-size:15px;color:var(--fg)"><span id="pn">firmware.bin</span><span id="ps" style="color:var(--mu)"></span></div><div class="bar"><i id="pb"></i></div><div class="cap"><span id="pt"></span><span id="pp">0%</span></div></div><div class="note" data-i="n2">Sluit deze pagina niet en haal de stroom er niet af.</div></section>
 <section id="s3" hidden><div class="pan done"><div class="ck"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><h2 id="dt" data-i="ok">Update gelukt</h2><p id="dm"></p></div></section>
@@ -62,7 +63,7 @@ header h1{font-size:17px;font-weight:600;margin:0}
 <script>
 const $=id=>document.getElementById(id);
 const L={
-nl:{back:'Terug naar de chat',h:'Firmware-update',cur:'Nu geïnstalleerd',blt:'Gebouwd',unk:'onbekend',
+nl:{back:'Terug naar de chat',exp:'Uitleg',pick1:'Kies het bestand<br><b>{0}</b><small>Of sleep het hierheen</small>',h:'Firmware-update',cur:'Nu geïnstalleerd',blt:'Gebouwd',unk:'onbekend',
  pick:'Kies het upgrade-bestand voor jouw bord <b>mc7580-v3-upgrade.bin</b> of <b>mc7580-v4-upgrade.bin</b><small>Of sleep het hierheen</small>',
  n1:'Na het uploaden controleert de node het bestand en start zichzelf opnieuw op. Instellingen blijven bewaard. De node vergeet de berichten; wat je op dit apparaat al hebt gelezen, blijft hier staan.',n2:'Sluit deze pagina niet en haal de stroom er niet af.',
  ok:'Update gelukt',go:'Update starten',wait:'Even wachten...',up:'Uploaden',inst:'Installeren',chkf:'Bestand controleren',rst:'De node start opnieuw op',
@@ -74,7 +75,7 @@ nl:{back:'Terug naar de chat',h:'Firmware-update',cur:'Nu geïnstalleerd',blt:'G
  locked:'De node is vergrendeld. Ontgrendel eerst de instellingen in de chat (opdracht unlock <wachtwoord>) en probeer het opnieuw.',
  refused:'De node weigerde het bestand ({0}).',noconn:'Geen verbinding met de node.',
  gone:'De node reageert niet meer. Wacht even en open de pagina opnieuw.',back2:'De node draait weer. Herlaad de chat om de nieuwe versie te gebruiken.',reload:'Chat herladen',loc:'nl-NL',dec:','},
-en:{back:'Back to the chat',h:'Firmware update',cur:'Currently installed',blt:'Built',unk:'unknown',
+en:{back:'Back to the chat',exp:'Explanation',pick1:'Choose the file<br><b>{0}</b><small>Or drag it here</small>',h:'Firmware update',cur:'Currently installed',blt:'Built',unk:'unknown',
  pick:'Choose the upgrade file for your board <b>mc7580-v3-upgrade.bin</b> or <b>mc7580-v4-upgrade.bin</b><small>Or drag it here</small>',
  n1:'After uploading, the node checks the file and restarts itself. Settings are kept. The node forgets the messages; what you have already read on this device stays here.',n2:'Do not close this page and do not remove the power.',
  ok:'Update successful',go:'Start update',wait:'Please wait...',up:'Uploading',inst:'Installing',chkf:'Checking file',rst:'The node is restarting',
@@ -86,7 +87,7 @@ en:{back:'Back to the chat',h:'Firmware update',cur:'Currently installed',blt:'B
  locked:'The node is locked. First unlock the settings in the chat (command unlock <password>) and try again.',
  refused:'The node refused the file ({0}).',noconn:'No connection to the node.',
  gone:'The node no longer responds. Wait a moment and open the page again.',back2:'The node is running again. Reload the chat to use the new version.',reload:'Reload chat',loc:'en-GB',dec:'.'},
-de:{back:'Zurück zum Chat',h:'Firmware-Update',cur:'Aktuell installiert',blt:'Erstellt',unk:'unbekannt',
+de:{back:'Zurück zum Chat',exp:'Erklärung',pick1:'Wähle die Datei<br><b>{0}</b><small>Oder ziehe sie hierher</small>',h:'Firmware-Update',cur:'Aktuell installiert',blt:'Erstellt',unk:'unbekannt',
  pick:'Wähle die Upgrade-Datei für dein Board <b>mc7580-v3-upgrade.bin</b> oder <b>mc7580-v4-upgrade.bin</b><small>Oder ziehe sie hierher</small>',
  n1:'Nach dem Hochladen prüft der Node die Datei und startet sich selbst neu. Einstellungen bleiben erhalten. Der Node vergisst die Nachrichten; was du auf diesem Gerät schon gelesen hast, bleibt hier.',n2:'Schließe diese Seite nicht und trenne die Stromversorgung nicht.',
  ok:'Update erfolgreich',go:'Update starten',wait:'Bitte warten...',up:'Hochladen',inst:'Installieren',chkf:'Datei wird geprüft',rst:'Der Node startet neu',
@@ -119,9 +120,11 @@ function chk(n){
 }
 const fmt=n=>n>=1048576?(n/1048576).toFixed(1).replace('.',t('dec'))+' MB':Math.round(n/1024)+' KB';
 const err=t=>{$('er').textContent=t||''};
-async function ver(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)return;const s=await r.json();board=s.hw?(/V4/i.test(s.hw)?'v4':'v3'):'';if(file)err(chk(file.name));$('vc').textContent=[(s.gv||'').replace(/^MC7580 v?/,''),s.gc].filter(Boolean).join(' · ')||t('unk');const d=s.gb?new Date(s.gb*1000):null;$('vb').textContent=d?d.toLocaleDateString(t('loc'),{day:'2-digit',month:'2-digit',year:'numeric'}).replace(/\//g,'-')+' '+d.toLocaleTimeString(t('loc'),{hour:'2-digit',minute:'2-digit'}):t('unk')}catch(e){}}
+async function ver(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)return;const s=await r.json();board=s.hw?(/V4/i.test(s.hw)?'v4':'v3'):'';if(file)err(chk(file.name));else if(board)$('fn').innerHTML=t('pick1','mc7580-'+board+'-upgrade.bin');   // the node knows its board: only that file is named
+ $('vc').textContent=[(s.gv||'').replace(/^MC7580 v?/,''),s.gc].filter(Boolean).join(' · ')||t('unk');const d=s.gb?new Date(s.gb*1000):null;$('vb').textContent=d?d.toLocaleDateString(t('loc'),{day:'2-digit',month:'2-digit',year:'numeric'}).replace(/\//g,'-')+' '+d.toLocaleTimeString(t('loc'),{hour:'2-digit',minute:'2-digit'}):t('unk')}catch(e){}}
 ver();
-$('x').onclick=()=>{if(!busy)location.href='/'};
+$('q').onclick=()=>{$('n1').hidden=!$('n1').hidden;$('q').classList.toggle('on',!$('n1').hidden)};
+$('x').onclick=()=>{if(busy)return;if(navigator.standalone)location.replace('/');else location.href='/'};
 function pick(f){err('');if(!f)return;file=f;err(chk(f.name));$('fn').innerHTML='';$('fn').textContent=f.name+' ('+fmt(f.size)+')'}
 $('fi').onchange=()=>pick($('fi').files[0]);
 const dr=$('drop');
@@ -150,7 +153,7 @@ function md5(buf){
  let h='';for(const w of [a0,b0,c0,d0])for(let k=0;k<4;k++)h+=((w>>>(k*8))&255).toString(16).padStart(2,'0');
  return h;
 }
-const show=n=>{['s1','s2','s3'].forEach((k,i)=>$(k).hidden=i+1!==n)};
+const show=n=>{['s1','s2','s3'].forEach((k,i)=>$(k).hidden=i+1!==n);$('q').style.visibility=n===1?'':'hidden'};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function up(){
  if(busy)return;

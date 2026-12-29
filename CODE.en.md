@@ -6,7 +6,7 @@ This document explains **what** the code does, **how** it fits together and **wh
 
 Line numbers change per version. That is why I refer to functions and constants by name: search for them with your editor.
 
-The web interface is in Dutch, and so are many names in the code (`dwst`, `Instellingen`, and so on). Dutch labels are shown in *italics* with a translation where it helps.
+The web interface speaks English, German and Dutch; many names in the code are Dutch (`dwst`, `Instellingen`, and so on). Dutch labels are shown in *italics* with a translation where it helps.
 
 - [The big picture](#the-big-picture)
 - [Files and folders](#files-and-folders)
@@ -223,8 +223,8 @@ For the page, the node does what the official MeshCore app does for a repeater. 
 - `startWifi()`: tries your wifi (20 seconds). If that fails, the node starts the open access point `MC7580-Setup` for the first setup. If a wifi name is stored and nobody has visited the setup page for 5 minutes, the node restarts to try again (for example after a power cut where the router is still starting up). If login is on, the node starts the emergency network instead after a failed start (see `fbTick()`).
 - `fbTick()` / `fbStart()` / `fbStop()`: emergency network `MC7580` (open, only with a login password). After 60 s without wifi: AP+STA mode, automatic reconnect off. Every 120 s an asynchronous scan, only if no phone is on the emergency network; if the stored wifi is seen, `WiFi.begin()`, and once connected the emergency network goes off (NTP and mDNS again). Without a login password the emergency network stops. `ap_mode` (setup network) stays separate; the "ap" field in `/api/state` stays tied to that.
 - `WiFi.setSleep(false)`: no wifi sleep mode, so the page answers immediately.
-- The clock comes from NTP (`ntppool1.time.nl`, etc.; `ntpStart()`). `ntp_ok` is only set when an NTP server really answers (the SNTP callback, `ntp_got`), not because the system clock is filled in: that already gets a start date at boot. If it fails, there is a new attempt every 5 minutes and `ntpWhy()` writes the reason to the log. Until then the page sets the clock to the phone's time: through `/api/time` (`pending_set_time`) and when sending (`pending_browser_time`).
-- OLED (128×64): shows the name, the wifi network and the IP address for the first 30 seconds. The PRG button wakes it again. Only redraw when something changes (`oled_key`), to spare flicker and I²C traffic.
+- The clock comes from NTP (`ntppool1.time.nl`, etc.; `ntpStart()`). `ntp_ok` is only set when an NTP server really answers (the SNTP callback, `ntp_got`), not because the system clock is filled in: that already gets a start date at boot. If it fails, `ntpStart()` asks the next server from `ntpName()` (time.nl, the router, pool.ntp.org), every 20 seconds in the first round and every 5 minutes after that; after that round `ntpWhy()` writes the reason to the log. Until then the page sets the clock to the phone's time: through `/api/time` (`pending_set_time`) and when sending (`pending_browser_time`).
+- OLED (128×64): shows the name, the wifi network and the IP address for the time in `oled_secs` (`set screen`, 30 seconds by default, 0 = always on). The time counts from the end of `setup()`, so once the wifi start has finished. The PRG button wakes it again. Only redraw when something changes (`oled_key`), to spare flicker and I²C traffic.
 
 ### Security of the web side
 - **`host_name` / `hostNorm()` / `hostLoad()` / `hostSave()`**: the name of the node on the network (`<name>.local`). It lives in its own file `/hostname` (empty or missing = `mc7580`), so the stored settings do not change. `hostNorm` keeps only `a-z`, `0-9` and `-`. Used by `WiFi.setHostname`, `MDNS.begin` and the OLED screen; the page sends it with the other settings and it takes effect after the restart. A name without a dot or ending in `.local` passes `crossSite()`.
@@ -279,6 +279,7 @@ Radio → `logRxRaw` (signal) → `logRx` (RX log, watch lists) → the mesh dec
 | Login password (only a hash; the file exists = login on) and the keys of logged-in phones (4 × 16 bytes) | Node, flash | `/loginpw`, `/sess` | yes |
 | Auto-retry on/off | Node, flash | `/retry` | yes |
 | Path hash size (1 to 3) | Node, flash | `/pathhash` (2 bytes) | yes |
+| Time the display stays on (seconds, 0 = always) | Node, flash | `/screen` (3 bytes) | yes |
 | Radio extras (transmit power, CAD, `crosssite`, receive gain: `radio.rxgain`, V4: `radio.fem.rxgain`) | Node, flash | `/radiox` (5 bytes) | yes |
 | Favourites (groups) and your own list of regions | Node, flash | `/favs.json` | yes |
 | Region per group (`gs_name`/`gs_scope`, max `GS_MAX` = 16) | Node, flash | `/gscope` | yes |
@@ -351,7 +352,7 @@ Everything the page needs. All POST routes go through `denyCross`. Whatever chan
 | `GET /api/auth`, `POST /api/login`, `/api/logout`, `/api/loginset` | Logging in (own password, separate from `settings.lock`). All other routes (except `/`, `/ping` and the icons) return `401` if login is on and the cookie `mc` is missing (`denyAuth` at the top of every route). In the page a wrapped `fetch` catches every `401` and shows `#lgn`; `#lkb` is the lock at the top left |
 | `GET /api/log?after=`, `GET /api/rx`, `POST /api/cmd` | The console: log, RX log and commands |
 | `GET /api/rxraw?after=`, `POST /api/rxraw` | Raw packets for the JSON export of the RX log; on or off (`on=1`/`0`), off by default |
-| `GET /api/hops`, `POST /api/hops` | Screen *Ontvangst statistieken* (reception statistics): counters per repeater; POST erases them |
+| `GET /api/hops`, `POST /api/hops` | Screen *Statistieken* (statistics): counters per repeater; POST erases them |
 | `GET /api` | Overview of the diagnostic routes. **Deliberately last**, otherwise it also catches the routes below it |
 | `/update` | The page comes from `app/update_page.h` (a page of its own registered before the library's); the upload itself (POST) is done by AsyncElegantOTA. Behind `otaGate`: only if the node is not locked, you are logged in and the request does not come from another site. The page works out the MD5 itself (the library demands it), checks that the file begins with the byte `0xE9`, follows the progress and waits with `/ping` until the node is back |
 
@@ -370,12 +371,13 @@ The script is ordered by subject. Search for these names:
 | **Fetching** | `poll()` (messages), `state()` (status every 5 s, 15 s when quiet), `refreshSeen()` (every 15 s), `tick()` sets the rhythm |
 | **History on the phone** | `histGet`, `remember`, `renderArch`: every message seen is kept, so that after a restart of the node the old messages come from the phone |
 | **Read and "NIEUW"** | `rm`, `readTick`, `markNew`, `nwUpdate`: the "NIEUW" (new) line above the first unread message and the button that jumps to it |
+| **Scrolling back** | `fdUp`: the floating date while scrolling; `dnUp`: the arrow down with the number of unread messages below. On the phone only, no traffic |
 | **Group list** | `favs`, `cur`, `seen`, `buildInto`, `openDD`, `closeDD`, `doSwitch`, `toggleFav`, `forget` |
 | **Message list** | `dm`, `buildDm`, `dmLoad`, `dmStart`, `dmCatch`, `openNew`, `dmDel`, `dmRetry`, `dmMark` |
 | **Adverts** | `adv`, `advSync`, `openAdv`, `advAutoSend` |
 | **Header** | `chips()` (the two capsules Groepen/Berichten or the conversation's name), `unreadElsewhere()`, `groupsUnread()`, `dmUnreadTotal()` |
 | **Screens over the page** | `openOv(title, node, mode, home)`, `hideOv`, `ovBack` (where you return to) |
-| **Gestures** | the IIFE at "swipes": left on a message = reply; right in a chat = to the list; in the lists (phone) Groups to the left = Messages, Messages to the right = Groups. The first 24 px of the screen are left for iOS |
+| **Gestures** | the IIFE at "swipes": left on a message = reply; right in a chat = to the list; in the lists (phone) Groups to the left = Messages, Messages to the right = Groups. The two lists lie next to each other like pages (`pgPeek`, `pgGo`). In a browser the first 24 px of the screen are left for iOS |
 | **Keyboard** | `fit()` and `follow()` let the page grow with `visualViewport` |
 | **Console** | `conOpen`, `logPoll`, `rxPoll`, `cliAdd` |
 | **Key** | `openIdentity` (backup and restore) |
@@ -412,7 +414,7 @@ On a phone a list is a **sheet** (`#dd`) that comes up from the bottom; on wide 
 In the wide layout nothing lies on top of the list at the bottom: the rows slide under the rounded corner of the column, and the last tile block (`.ddg.fill`) runs down to the foot of the column and has its own round corners there.
 
 ### Screens over the page (`openOv`)
-Settings, new message, adverts, new group and contact card are one mechanism: a screen over the page with a title and a close button. A `history` entry makes the phone's "back" swipe close the screen instead of leaving the page. `ovBack` remembers which list was open when you tapped the gear, so that you come back there. If you close Adverts with the cross, everything closes at once (a double jump back).
+Settings, new message, adverts, new group and contact card are one mechanism: a screen over the page with a title and a close button. In a browser a `history` entry makes the phone's "back" swipe close the screen instead of leaving the page. As an app on the iPhone home screen there is no history (`HIS`); there the page handles the swipe from the left edge itself. `ovBack` remembers which list was open when you tapped the gear, so that you come back there. If you close Adverts with the cross, everything closes at once (a double jump back).
 
 ### Showing things safely
 Other people's text never goes into the page as HTML. `mk()` makes elements with `textContent`, and links are built from plain text. A message can therefore not inject script or markup. Names that end up in the URL or in `localStorage` are cleaned (`cleanList`, `normN`).

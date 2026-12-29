@@ -2,9 +2,9 @@
 
 **[Nederlands](TECHNISCH.md)** · **English**
 
-This document goes with the [README](README.en.md), which explains what MC7580 is and how to get started. Here you find everything for those who want to go deeper: flashing, building, locking, the console, privacy in detail and how private messages work. The code itself is explained in [CODE.en.md](CODE.en.md).
+This document goes with the [README](README.en.md), which explains what MC7580 is and how to get started. If something does not work, look in [PROBLEMS.en.md](PROBLEMS.en.md). Here you find everything for those who want to go deeper: flashing, building, locking, the console, privacy in detail and how private messages work. The code itself is explained in [CODE.en.md](CODE.en.md).
 
-The web interface is in Dutch. Labels in *italics* are shown as on screen, with an English translation in brackets where it helps.
+The web interface speaks English, German and Dutch. Labels in *italics* are the Dutch ones, with an English translation in brackets where it helps.
 
 - [Flashing and updating](#flashing-and-updating)
 - [Building](#building)
@@ -34,7 +34,7 @@ After that you can update without a cable: open `http://mc7580.local/update` (or
 
 **Emergency network:** if your wifi drops while the node is running (and login with a password is on), the open network `MC7580` appears after about a minute at <http://192.168.4.1>. The page stays locked. Every 2 minutes the node looks for your wifi and switches back as soon as it is there; ntfy and NTP do not work in the meantime.
 
-Make a backup of your key before an update (Settings → key backup). A failed flash can make the node unusable for a while.
+Make a backup of your key before an update (Settings → tap your name → *Private sleutel*, private key). A failed flash can make the node unusable for a while.
 
 ## Building
 GitHub → Actions → **Build MC7580** → Run workflow. Then download the artifact `MC7580-heltec-v3`:
@@ -49,8 +49,23 @@ For a tag such as `v3.0` the workflow also makes a release with all available fi
 The V4 build (`MC7580_V4` in `platformio.ini`) is made with the pins and the power-amplifier control from MeshCore (`variants/heltec_v4/`, taken over from MeshCore). It is **not tested on a real Heltec V4**: that a V4 starts it, the radio works and the screen turns on has not been seen yet. Only the OLED variant is prepared, not the TFT one.
 
 What differs from the V3:
-- **Transmit power:** the V4 has an extra amplifier. The value at *Transmit power* is what the radio chip outputs; the amplifier makes more of it. The default is therefore **10** (about 22 dBm at the antenna according to MeshCore) instead of 22 as on the V3. A higher value drives the amplifier harder; mind the transmit powers you are allowed to use.
-- **Screen:** the power for the little screen (Vext) is switched on with a high signal on the V4, and with a low one on the V3.
+- **Transmit power:** the V4 has an extra amplifier. The value at *Transmit power* is what the radio chip outputs; the amplifier makes more of it. The default is therefore **10** (about 21 dBm at the antenna) instead of 22 as on the V3. A higher value drives the amplifier harder; mind the transmit powers you are allowed to use.
+
+  | Transmit power (chip) | At the antenna, according to Heltec (868 MHz) | Measured by users | Current while sending |
+  |---|---|---|---|
+  | 1 | 12.2 dBm | 7.0 dBm | |
+  | 5 | 15.8 dBm | 12.2 dBm | |
+  | 10 (default) | 21.3 dBm | 20.3 dBm | |
+  | 12 | 23.2 dBm | 22.5 dBm | |
+  | 14 | 24.6 dBm | 24.3 dBm | |
+  | 16 | 26.6 dBm | 25.3 dBm | 468 mA |
+  | 17 | 27.2 dBm | 27.1 dBm | 589 mA |
+  | 18 | 27.9 dBm | 27.3 dBm | 605 mA |
+  | 20 | 28.6 dBm | 27.7 dBm | 709 mA |
+  | 22 (maximum) | 29.0 dBm | 28.4 dBm | 741 mA |
+
+  Above 17 you gain hardly any power, but the consumption goes up a lot. The values differ per board; the V4 revision that was measured is not stated. Source: [MeshCore issue 1708](https://github.com/meshcore-dev/MeshCore/issues/1708) and Heltec's table in Meshtastic #8070.
+- **Screen:** the power for the little screen (Vext) is switched on with a low signal, the same as on the V3. When the time is up the V4 only puts the screen to sleep; the V3 also cuts its power.
 - **Amplifier:** the V4.2 and V4.3 have a different amplifier chip. The firmware recognises it by itself at start-up.
 - **Receive amplifier:** only the V4.3 can switch the extra receive amplifier (LNA). As in MeshCore it is **off by default**. Switch it with `set radio.fem.rxgain on` or `off` in the console (`get radio.fem.rxgain` shows the state), or with the switch *Ontvangstversterker (V4.3)* (receive amplifier) under Settings (with Expert on). The choice is kept. The V4.2 and the V3 do not have that switch. Not tested yet.
 - Under Settings the version line shows which board it is, and on the V4 `niet getest op dit bord` (not tested on this board).
@@ -81,13 +96,16 @@ A website on the internet can try to make your browser talk to your node (`mc758
 - Can you no longer reach the page? Open it through the IP address and type `set crosssite off`
 
 ## Network and internet
-The wifi is only used locally: the node connects to your wifi network and the web page is reachable on the local network. The page loads nothing from outside (no external scripts, fonts or images) and messages travel exclusively over LoRa, not over the internet. One exception: if you yourself tap the globe behind a name (or *Kaart* (map) at a repeater), your browser opens OpenStreetMap in a new tab. The page itself does not make that connection.
+The wifi is only used locally: the node connects to your wifi network and the web page is reachable on the local network. The page loads nothing from outside (no external scripts, fonts or images) and messages travel exclusively over LoRa, not over the internet. One exception: if you yourself tap the globe behind a name (or *Kaart* (map) at a repeater), your browser opens OpenStreetMap in a new tab. The same goes for the arrow behind the version number, at the bottom of the settings: it shows a list of the documents, and a tap on one of them opens GitHub. The page itself does not make those connections.
 
 The only thing the node uses from the internet by default is **clock synchronisation via NTP**, so that messages get the right time (and, only if you turn on push, the ntfy server you enter yourself, see [Notifications](#notifications)). For the clock these servers are used (Dutch time servers from SIDN Labs, with the Dutch NTP pool as a fallback):
 - `ntppool1.time.nl` and `ntppool2.time.nl` (TimeNL, [time.nl](https://time.nl))
 - `nl.pool.ntp.org` (fallback)
+- **your own router**: many routers, such as a FRITZ!Box, hand out the time in your home network. This traffic does not leave your home.
 
-That is a small UDP request on port 123, after starting and then regularly. Without internet everything works as usual; the clock is then set to your browser's time (when you send a message) and the status line shows a `~` instead of a green tick.
+The node asks them one by one: if one does not answer within 20 seconds, it is the next one's turn. After a full round without an answer it tries the next one every 5 minutes. The log (filter on *NTP*) shows which server answered.
+
+That is a small UDP request on port 123, after starting and then regularly. Without internet everything works as usual; the clock is then set to your browser's time (when you send a message) and the status line shows a red cross ✗ instead of a green tick.
 
 ## Privacy
 **In the node (flash):** your settings, including the wifi password (cannot be requested through the web page), the identity key, the keys of private groups, the favourites, the name and public key of your private conversations (at most 6) and the lock (only as a hash). Messages are only in working memory and are gone after a restart.
@@ -140,9 +158,9 @@ This is what really goes over the air. If you wonder "why does this not arrive?"
 ## Managing repeaters
 This is off by default. Under Settings, in the group *Expert*, turn on *Repeaterbeheer* (repeater management) to see the *Repeaters* tab. It works independently of the Expert switch.
 
-**What it does.** The node then also acts as a MeshCore user talking to a repeater, like the official app. It logs in with the admin password, asks for the status, the neighbours and the version, and sends commands from the MeshCore CLI. The page hides those commands behind cards (identity and location, radio, behaviour, adverts, contact details, access and regions) and shows per card whether the change succeeded. The CLI itself (chip *CLI*) gives you the raw command line, with `help`.
+**What it does.** The node then also acts as a MeshCore user talking to a repeater, like the official app. It logs in with the admin password, asks for the status, the neighbours and the version, and sends commands from the MeshCore CLI. The page hides those commands behind cards (identity and location, radio, behaviour, adverts, contact details, access and regions) and shows per card whether the change succeeded. The CLI itself (chip *CLI*) gives you the raw command line. A repeater has no list of commands of its own, so `help` gives links to the lists of [MeshCore](https://docs.meshcore.io/cli_commands/) and [MCRS](https://github.com/neilalexander/mcrs/blob/main/CONFIG.md).
 
-**Guest or admin.** Any repeater with a guest login without a password lets you ask for a status, version or neighbours (if a guest password is set, that does not work). Configuring is only possible with the admin password. A repeater remembers that you are logged in in its working memory; if it restarts, you have to log in again. As soon as you open a repeater, the page asks the node which session it really holds: *Beheerder ingelogd* (green) is true; if the node is not logged in, for example after the node restarted, it shows *uitgelogd* in red. While the node logs in by itself with the saved password it shows *bezig met inloggen…* in orange. Tap *Beheerder* to see whether you are logged in and whether a password is saved (••••••••), and to change the password or log out. Logging out only forgets the session; the saved password stays. CLI commands and the settings cards are only sent when the node is logged in as admin.
+**Guest or admin.** Any repeater with a guest login without a password lets you ask for a status, version or neighbours (if a guest password is set, that does not work). Configuring is only possible with the admin password. A repeater remembers that you are logged in in its working memory; if it restarts, you have to log in again. As soon as you open a repeater, the page asks the node which session it really holds: *Beheerder ingelogd* (green) is true; if the node is not logged in, for example after the node restarted, it shows *uitgelogd* in red. While the node logs in by itself with the saved password it shows *bezig met inloggen…* in orange. Tap *Beheerder*: below the name you see whether you are logged in and whether a password is saved (*wachtwoord bewaard*), and you can change the password or log out. Logging out only forgets the session; the saved password stays. CLI commands and the settings cards are only sent when the node is logged in as admin.
 
 **What is not possible.** Some commands only work in the repeater through the serial port and not over the radio: `stats-core`, `stats-radio`, `stats-packets`, `get acl` and `log`. The status in the *Status* tab contains most of the numbers you would want from them. Alerts from the repeater (memory full, transmitted in busy air, radio briefly deaf, internal alert) are shown there too.
 
@@ -186,7 +204,7 @@ A background tab does not ask for new messages by itself. When *Browsermeldingen
 | Settings, key, favourites | node flash | |
 
 ## Console
-In Settings turn on the switch **Expert instellingen** and tap *CLI*, *RX-log*, *Log* or *Stats* under *Gereedschap* (tools; below the collapsed groups, not in the Expert group itself). Each button opens a screen of its own with the name in the heading: the command line, the RX log, the live log or the *Ontvangst statistieken* (reception statistics). The cross goes back to the settings. *Update* goes to the page for firmware updates. With Expert on, the things you would otherwise do with `set tx`, `set cad`, `set crosssite` and `lock` appear in the normal groups: *Zendvermogen* (transmit power) and *Kanaal controleren (CAD)* (channel check) under Radio, and a group *Beveiliging* with cross-site protection and the lock (turn on, unlock, change password, turn off). The Expert switch is only remembered in this browser. `help` shows all commands, among them `advert`, `lock`, `unlock`, `get`/`set` for radio settings such as `cad` and `tx`, and `set crosssite on|off` (see [Access and locking](#access-and-locking)).
+In Settings turn on the switch **Expert instellingen** and tap *CLI*, *RX-log*, *Log* or *Stats* under *Gereedschap* (tools; below the collapsed groups, not in the Expert group itself). Each button opens a screen of its own with the name in the heading: the command line, the RX log, the live log or the *Statistieken* (statistics). The arrow goes back to the settings. In the RX log you tap a packet for its details (hash, path, transport codes); the button with the sliders shows the options, among them *Details altijd tonen* (always show details) and *Ruwe pakketten bewaren* (keep raw packets). *Update* goes to the page for firmware updates. With Expert on, the things you would otherwise do with `set tx`, `set cad`, `set crosssite` and `settings.lock` appear in the normal groups: *Zendvermogen* (transmit power) and *Kanaal controleren (CAD)* (channel check) under Radio, and a group *Beveiliging* with cross-site protection and the lock (turn on, unlock, change password, turn off). The Expert switch is only remembered in this browser. `help` shows all commands in two parts. Under *MeshCore* are the commands you also know from a repeater, with the same name: `advert`, `ver`, `reboot` and `get`/`set` for `tx`, `cad` and `radio.rxgain`. Under *MC7580* is what only this firmware knows, such as `status`, `rpt`, `set screen`, `settings.lock`, `unlock` and `set crosssite on|off` (see [Access and locking](#access-and-locking)).
 
 ### CPU load and the two cores
 
