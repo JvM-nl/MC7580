@@ -111,6 +111,12 @@ Flash slijt en schrijven blokkeert. Daarom zetten handlers alleen een vlag (`rep
 
 De contactenlijst hoort bij de mesh-taak. Voor de pagina kopieert `dmTick()` één keer per seconde de geleerde route van elk gesprek naar `conv_path[]` (onder de mutex). `/api/convs` leest die kopie, en komt dus nooit in de contactenlijst zelf.
 
+### Regel 5: de node moet maanden kunnen draaien
+
+- `millis()` begint na 49,7 dagen opnieuw bij 0. Vergelijk daarom altijd een **verschil** (`millis() - begin > duur`). Een vergelijking op teken (`(int32_t)(moment - millis()) > 0`) mag alleen als `moment` nooit ouder dan 24 dagen wordt: daarna lijkt het weer in de toekomst te liggen. Voor de tijd sinds de start is er `upSecs()`.
+- `careTick()` ruimt oude momenten op en herstart de node als de radio twee minuten niet luistert, als er een dag lang niets is gehoord (na eerder wel) of als het geheugen een kwartier lang bijna op is. De reden komt na de herstart in het log.
+- Hangt `loop()` 30 seconden, dan herstart de taak-watchdog de node.
+
 ## Firmware, onderdeel voor onderdeel
 
 ### Configuratie en voorkeuren (`WebPrefs`)
@@ -123,18 +129,18 @@ Alle berichten, van alle groepen en gesprekken, delen **één vaste pool** van `
 
 Elk bericht heeft een **tag** (`ch`): de eerste twee bytes van de sleutel van de groep. Voor een gesprek is dat de tag van `"@" + 8 hexcijfers van de sleutel` (`dmTag`). Zo hoort een bericht bij één lijst zonder dat de naam in elk bericht staat.
 
-Is de pool vol, dan gaat het **oudste bericht van de minst belangrijke soort** (`allocSlot`):
-1. gewone groepen (klasse 0),
-2. favoriete groepen (klasse 1),
-3. privéberichten (klasse 2).
+Is de pool vol, dan kiest `allocSlot` (volgens `dropRank`) steeds het **oudste** bericht van de eerste soort die er is:
+1. berichten die een browser al heeft opgehaald (`got`); van elke groep blijven er wel 25 staan (`GRP_KEEP`),
+2. berichten van de groep die het verst boven zijn deel zit,
+3. privéberichten.
 
-Binnen één klasse gaat het oudste van **alle** groepen weg, zodat een rustige groep zijn geschiedenis houdt terwijl een drukke groep zichzelf versleten. `refreshChannels()` vult de tabel `cls_tag/cls_val` en roept `purgeExcept()` aan, dat berichten van groepen die je niet meer volgt meteen weggooit.
+Het deel van een groep volgt uit zijn gewicht: een favoriet telt voor 3, een gewone groep voor 2. De groep met het hoogste aantal per gewicht levert in. Zo houdt een favoriet anderhalf keer zoveel berichten, kan een drukke groep een rustige niet leeg drukken, en gaat wat een stille groep niet gebruikt vanzelf naar de drukke groepen. `cls_gone[]` onthoudt per groep de tijd van het nieuwste ontvangen bericht dat zo verdween (`/api/seen`, veld `g`); ligt die na je leesplek, dan kleurt de pagina het aantal rood (`lost()`). `refreshChannels()` vult de tabel `cls_tag/cls_val` en roept `purgeExcept()` aan, dat berichten van groepen die je niet meer volgt meteen weggooit.
 
 `rgIndex()` bewaart per bericht de naam van de regio waarin het is ontvangen of verstuurd (tabel van 8 namen). Is de tabel vol, dan krijgen berichten van de verdrongen naam "onbekende regio", zodat er nooit een verkeerde naam staat.
 
 ### Bezorgstatus en echo's
-Een eigen bericht heeft `state`: 0 in de wachtrij, 1 verzonden, 2 teruggehoord via een repeater (of bij een privébericht: bevestigd). `echoes[]` bewaart tot vier gehoorde kopieën van de laatste acht eigen berichten, met hun pad en SNR, voor het detailscherm.
-Ontvangen berichten krijgen hetzelfde via `rxc[]`: `logRx` (dus vóór het filteren van dubbelen) bewaart per pakkethash tot vier kopieën met pad en SNR (alleen groeps- en privéberichten, 12 plekken, ongeveer 3,4 kB RAM; pakketten van kanalen die we niet hebben worden nooit gekoppeld en overschrijven alleen niet-gekoppelde plekken, zodat de kopieën van de laatste ongeveer elf getoonde berichten bewaard blijven). Zodra het bericht is opgeslagen koppelt `rxcLink()` de plek aan het bericht-id; `/api/msg` geeft ze als `e` terug, net als bij eigen berichten.
+Een eigen bericht heeft `state`: 0 in de wachtrij, 1 verzonden, 2 teruggehoord via een repeater (of bij een privébericht: bevestigd). `echoes[]` bewaart tot tien gehoorde kopieën van de laatste vijf eigen berichten voor het detailscherm: de eerste vier met hun pad en SNR, de volgende zes alleen met de laatste repeater, het aantal hops en SNR (`copyAdd()`). Van een pad bewaren we overal de laatste 40 bytes (`PATH_KEEP`, 20 hops van 2 bytes); het echte aantal hops blijft bekend, dus de pagina toont de ontbrekende eerste hops als *Geen info beschikbaar*.
+Ontvangen berichten krijgen hetzelfde via `rxc[]`: `logRx` (dus vóór het filteren van dubbelen) bewaart per pakkethash tot tien kopieën op dezelfde manier (alleen groeps- en privéberichten, 12 plekken, ongeveer 2,6 kB RAM; pakketten van kanalen die we niet hebben worden nooit gekoppeld en overschrijven alleen niet-gekoppelde plekken, zodat de kopieën van de laatste ongeveer elf getoonde berichten bewaard blijven). Zodra het bericht is opgeslagen koppelt `rxcLink()` de plek aan het bericht-id; `/api/msg` geeft ze als `e` terug, net als bij eigen berichten.
 
 ### Auto-herhalen (`RetrySlot`, `retryTick`)
 Hoort niemand je bericht terug via een repeater, dan verstuurt de node het opnieuw: maximaal `RETRY_MAX` (3) keer, met `RETRY_SECS` (5) seconden wachten ná elke echte verzending. Het opnieuw versturen krijgt een nieuwe tijdstempel en dus een nieuwe pakket-hash; anders zouden repeaters het als dubbel weggooien. Aan of uit via `retry_prefs.on` (standaard uit; schakelaar in de instellingen).
@@ -170,7 +176,8 @@ Elk ontvangen pakket telt zijn geschatte zendtijd (airtime) op in een emmer per 
 | Methode | Wat en waarom |
 |---|---|
 | `allowPacketForward` → `false` | De node **herhaalt nooit** pakketten van anderen. Hij is een gebruiker, geen repeater |
-| `getAirtimeBudgetFactor`, `calcRxDelay` | Geen zendbudget en geen wachttijd, omdat de node toch niet doorstuurt |
+| `getAirtimeBudgetFactor`, `getDutyCycleWindowMs` | Zendbudget: in geen enkel uur meer dan 6 minuten zenden (10%, de wettelijke grens). Er kan 33 seconden achter elkaar, daarna komt er per minuut ruim 5 seconden bij |
+| `calcRxDelay` | Geen wachttijd, omdat de node toch niet doorstuurt |
 | `isAutoAddEnabled` → `false` | Geen automatische contactenlijst; gesprekken beheer je zelf |
 | `onDiscoveredContact` | Elke advert komt hier langs: tellen (`adv_all/adv_chat/adv_rep`), repeaternamen onthouden, in `heard[]` zetten, en `dmCatch()` aanroepen voor mensen |
 | `onChannelMessageRecv` | Een groepsbericht: de regio bepalen (eigen scope of een naam uit de kijklijst) en met `addMsg` opslaan |
@@ -218,7 +225,7 @@ De node doet voor de pagina wat de officiële MeshCore-app voor een repeater doe
 - **Console.** `rptCmd` is de bijbehorende console-opdracht `rpt`, bedoeld voor onderzoek.
 
 ### Netwerk, klok en display
-- `startWifi()`: probeert je wifi (20 seconden). Lukt dat niet, dan start de node de open toegangspunt `MC7580-Setup` voor de eerste instelling. Staat er een wifi-naam in en is er 5 minuten niemand op de setuppagina geweest, dan herstart de node om opnieuw te proberen (bijvoorbeeld na een stroomuitval waarbij de router nog opstart). Staat inloggen aan, dan start de node bij een mislukte start in plaats daarvan het noodnetwerk (zie `fbTick()`).
+- `startWifi()`: probeert je wifi (20 seconden). Lukt dat niet en was het netwerk wel te horen, dan volgen in `wifiOtherWays()` twee pogingen van 15 seconden: alleen WPA2 (PMF uit, dus ook geen WPA3) en alleen WPA2 met 11 dBm. `wifi_way` onthoudt tot de herstart wat werkte. Bij die twee staat het automatisch herverbinden van de driver uit, want dat schrijft de instellingen opnieuw en zet PMF weer aan; `fbTick()` doet het dan elke 20 seconden met `wifiGo()`. Lukt niets, dan start de node de open toegangspunt `MC7580-Setup` voor de eerste instelling. Staat er een wifi-naam in en is er 5 minuten niemand op de setuppagina geweest, dan herstart de node om opnieuw te proberen (bijvoorbeeld na een stroomuitval waarbij de router nog opstart). Staat inloggen aan, dan start de node bij een mislukte start in plaats daarvan het noodnetwerk (zie `fbTick()`).
 - `fbTick()` / `fbStart()` / `fbStop()`: noodnetwerk `MC7580` (open, alleen met inlogwachtwoord). Na 60 s zonder wifi: modus AP+STA, automatisch opnieuw verbinden uit. Elke 120 s een asynchrone scan, alleen als er geen telefoon op het noodnetwerk zit; wordt de opgeslagen wifi gezien dan `WiFi.begin()`, en bij verbinding gaat het noodnetwerk uit (NTP en mDNS opnieuw). Zonder inlogwachtwoord stopt het noodnetwerk. `ap_mode` (setupnetwerk) blijft apart; het "ap"-veld in `/api/state` blijft daaraan gekoppeld.
 - `WiFi.setSleep(false)`: geen wifi-slaapstand, zodat de pagina direct antwoordt.
 - De klok komt van NTP (`ntppool1.time.nl`, enz.; `ntpStart()`). `ntp_ok` wordt alleen gezet als een NTP-server echt antwoordt (terugroepfunctie van SNTP, `ntp_got`), niet omdat de systeemklok gevuld is: die krijgt bij het opstarten al een begindatum. Lukt het niet, dan vraagt `ntpStart()` steeds de volgende server uit `ntpName()` (time.nl, de router, pool.ntp.org), de eerste ronde om de 20 seconden en daarna elke 5 minuten; `ntpWhy()` zet na die ronde de reden in het log. Tot die tijd zet de pagina de klok op de tijd van de telefoon: via `/api/time` (`pending_set_time`) en bij het versturen (`pending_browser_time`).
@@ -228,7 +235,8 @@ De node doet voor de pagina wat de officiële MeshCore-app voor een repeater doe
 - **`host_name` / `hostNorm()` / `hostLoad()` / `hostSave()`**: de hostnaam van de node op het netwerk (`<naam>.local`). Staat in een eigen bestand `/hostname` (leeg of weg = `mc7580`), zodat de opgeslagen instellingen niet veranderen. `hostNorm` laat alleen `a-z`, `0-9` en `-` over. Gebruikt door `WiFi.setHostname`, `MDNS.begin` en het OLED-scherm; de pagina zet hem met de rest van de instellingen en hij werkt na het herstarten. Een naam zonder punt of met `.local` slaagt in `crossSite()`.
 - **`crossSite()` / `denyCross()`**: een pagina op internet zou je browser kunnen laten sturen naar `http://mc7580.local`. Verzoeken die van een andere site komen (`Sec-Fetch-Site`), met een vreemde `Origin`, of met een hostnaam die niet de node zelf is (tegen DNS-rebinding), worden geweigerd. Geldig zijn een IP-adres, `mc7580.local` of een naam zonder punt. Voor de schrijfroutes staat dit altijd aan. De leesroutes met berichten en gesprekken (`/api/messages`, `/api/msg`, `/api/convs`, `/api/adverts`) gaan door `denyRead()`, dat de controle alleen toepast als je `set crosssite on` in de console hebt gezet (`cross_read`, standaard uit, bewaard als derde byte van `/radiox`). Dat is een keuze omdat een hostnaam met een punt dan ook het lezen blokkeert; een IP-adres en `mc7580.local` werken altijd.
 - **De lock** (`lock_on`, `isLocked`, `denyLocked`): vergrendeld laat de node alleen nog lezen, versturen en wisselen tussen bekende groepen en regio's toe. Het wachtwoord staat alleen als hash (SHA-256 met een voorvoegsel) in `/lock`. Een foute poging vertraagt 3 seconden (`lock_cool`). Ontgrendeld blijft 10 minuten geldig en wordt bij gebruik verlengd. Uitleg voor gebruikers staat in [TECHNISCH.md](TECHNISCH.md#toegang-en-vergrendelen).
-- **`heapLow()`**: zakt het vrije geheugen onder de 30 kB, dan weigeren de grotere routes met 503 in plaats van de node te laten vastlopen.
+- **`denyHeap(r)`**: zakt het vrije geheugen onder de 30 kB, dan weigeren de grotere routes met 503 in plaats van de node te laten vastlopen.
+- **`sendFresh(r, type, tekst)`**: een antwoord dat de browser nooit mag bewaren (`Cache-Control: no-store`), voor sleutels, logins en de console.
 - **Sleutels verlaten de node niet ongevraagd**: `/api/state` toont alleen de *namen* van privégroepen. Een groepssleutel opvragen (`/api/keyget`) of je identiteit exporteren (`/api/id/export`) zijn aparte POST-routes die achter de lock zitten.
 
 ### CPU-meting (`cpuTick`)
@@ -299,7 +307,7 @@ Alle bestanden van de node zelf gaan via `fileSave()`: eerst een volledige kopie
 | `dwst_favs` | kopie van de favorieten (groepen en regio's, wat je toevoegde en uitzette); de node bewaart ze ook in `/favs.json` |
 | `dwst_hd` | de lijst van namen die ooit zijn gehoord (hooguit 12 per soort; vol = de langst niet gehoorde gaat eruit). Staat alleen op de telefoon, nooit in het flashgeheugen van de node |
 | `dwst_names` | recente afzenders voor de `@`-suggesties |
-| `dwst_adv`, `dwst_advx`, `dwst_advz` | gehoorde adverts (max 200), wat je hebt verwijderd en wanneer je alles wiste |
+| `dwst_adv`, `dwst_advx`, `dwst_advz` | gehoorde adverts (max 400), wat je hebt verwijderd en wanneer je alles wiste |
 | `dwst_alias` | namen die je zelf aan mensen gaf |
 | `dwst_rpt` | repeaterbeheer aan of uit |
 | `dwst_rpo` | je eigen repeaters: korte sleutel → naam (nooit een wachtwoord) |
@@ -354,7 +362,9 @@ Alles wat de pagina nodig heeft. Alle POST-routes gaan door `denyCross`. Wat ins
 | `GET /api` | Overzicht van de diagnose-routes. Staat **bewust als laatste**, anders vangt hij ook de routes eronder af |
 | `/update` | De pagina komt uit `app/update_page.h` (een eigen pagina die vóór die van de bibliotheek wordt geregistreerd); het uploaden zelf (POST) doet AsyncElegantOTA. Achter `otaGate`: alleen als de node niet vergrendeld is, je ingelogd bent en het verzoek niet van een andere site komt. De pagina rekent de MD5 zelf uit (de bibliotheek eist die), controleert dat het bestand met de byte `0xE9` begint, volgt de voortgang en wacht met `/ping` tot de node weer terug is |
 
-De nummering van berichten (`id`) loopt op tijdens een sessie en begint na een herstart opnieuw bij 1. De pagina onthoudt per groep het laatste id dat ze zag (`last`) en vraagt alleen wat daarna kwam.
+De nummering van berichten (`id`) loopt op tijdens een sessie en begint na een herstart opnieuw bij 1. De pagina onthoudt per groep het laatste id dat ze zag (`last`) en vraagt alleen wat daarna kwam. Een herstart herkent ze aan het moment waarop de node is gestart (klok van de telefoon min `up`, `bootAt`): ligt dat meer dan een minuut later dan eerst, dan begint ze opnieuw (`nodeNew()`). Zo werkt het ook als de telefoon tijdens de herstart sliep.
+
+Een **privébericht** staat in de node zonder naam, als `": tekst"`: naam en tekst samen passen niet altijd in de 163 tekens. De pagina zet de naam er bij het ophalen weer voor, dus in de geschiedenis op de telefoon staat gewoon `Naam: tekst`.
 
 ## De webpagina
 
@@ -457,7 +467,7 @@ De kleuren staan als CSS-variabelen (`--acc`, `--gc`, `--sgb`, `--sgp`, `--sgt`,
 2. Begin met `if (denyCross(r)) return;` en (als het iets wijzigt) `if (denyLocked(r)) return;`.
 3. Controleer alle invoer (lengte, hex, tekens) vóór je iets opslaat.
 4. Raakt het de mesh of flash? Zet het in een `pending_*`-variabele en handel het af in `loop()`. Meld "429 even wachten" als er nog een klus openstaat.
-5. Bouw je een antwoord op uit gedeelde tabellen? Doe dat onder `mtx`, houd het kort en controleer `heapLow()` bij grote antwoorden.
+5. Bouw je een antwoord op uit gedeelde tabellen? Doe dat onder `mtx`, houd het kort en begin bij grote antwoorden met `if (denyHeap(r)) return;`.
 6. Zet nooit een route onder de naam van een bestaande route: ESPAsyncWebServer laat `/api/x` ook `/api/x/...` afhandelen. Gebruik vlakke namen zoals `/api/pushtest` en `/api/rptpw`.
 
 ### Een nieuwe instelling

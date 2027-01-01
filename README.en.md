@@ -26,13 +26,28 @@ Chat over a LoRa mesh, from your browser. MC7580 is firmware for the **Heltec V3
 - A wifi network at home
 - A phone or computer with a browser
 
+## Flashing
+The first time, you install MC7580 with the MeshCore web flasher. There is nothing to install on your computer.
+
+1. From [Releases](../../releases) download the file for your board: `mc7580-v3-merged.bin` or `mc7580-v4-merged.bin`.
+2. Attach the antenna and connect your Heltec to your computer with a USB data cable.
+3. Open <https://meshcore.io/flasher> in **Chrome** or **Edge**.
+4. Click **Custom Firmware** at the top (on a narrow screen only the icon of a page with a question mark). Your files open right away: choose the `merged.bin` file you just downloaded.
+5. The flasher tells you that it is a *merged* file and turns on **Erase Flash** by itself. That is right, leave it on and continue.
+6. Click **Flash** and choose the USB port of your Heltec.
+7. Done? Continue with *Connect to wifi* below.
+
+**Note:** this erases the whole board, including your key and settings. Is MeshCore or MC7580 already on it and do you want to keep your key? Then save it first.
+
+Board not found? Hold **PRG**, press **RST** briefly, release **PRG** and try again. After this you update without a cable, with the file that has `upgrade` in its name ([explanation](TECHNISCH.en.md#flashing-and-updating)).
+
 ## Quick start
-1. **Flash the firmware.** From [Releases](../../releases) download `mc7580-v3-merged.bin` for the Heltec V3, or `mc7580-v4-merged.bin` for the Heltec V4 (not tested), and put it on your device (step by step in [TECHNISCH.en.md](TECHNISCH.en.md#flashing-and-updating)). Always use the file that belongs to your board: the V3 and V4 files are not interchangeable.
+1. **Flash the firmware**, see [Flashing](#flashing) above. Always use the file that belongs to your board: the files for the Heltec V3 and V4 (not tested) are not interchangeable.
 2. **Connect to wifi.** On your phone choose the network `MC7580-Setup`, open <http://192.168.4.1> and pick your own wifi.
    If your wifi drops later (router or power off) and login with a password is on, the node starts an open emergency network `MC7580` after about a minute, reachable at <http://192.168.4.1>. Every 2 minutes it looks for your wifi (never while a phone is on the emergency network) and switches back as soon as it sees it. Without a password there is no emergency network: if your wifi gets another name or password while the node is running, unplug the node and plug it in again. It then starts `MC7580-Setup`, so you can enter the new details.
 3. **Chat.** Then open <http://mc7580.local> in your browser. Choose a name in the settings and you can join in. Two nodes on one network? Give each its own host name (Settings → Wifi, with Expert on): with `dwst` the address is <http://dwst.local>. Empty means `mc7580`.
 
-Tip: put the page on your home screen (Share → Add to Home Screen) and it opens like an app.
+Tip: put the page on your home screen (Share → Add to Home Screen) and it opens like an app. On Android? See [As an app on your home screen](PROBLEMS.en.md#as-an-app-on-your-home-screen).
 
 **Something not working**, such as the wifi? Look in [PROBLEMS.en.md](PROBLEMS.en.md). It tells you what to do for each problem, and what every line in the log means.
 
@@ -44,7 +59,7 @@ Tip: put the page on your home screen (Share → Add to Home Screen) and it open
 - The **region** (for example `nl-ut`) decides how far your message travels into the mesh. **Every group has its own region**: `#gelderland` can be `nl-ge`, `public` `nl` and `#markthuis` `nl-ut`. Choose it with the region button at the top of the group. That menu holds **one list of regions of your own, the same for every group**: you add one yourself (*Voeg toe*), tap a region to choose it for this group and remove it from the list with the cross. The region of every group is **kept**, also after the node restarts. At the bottom is the **default region**: private messages, adverts and groups without their own region use it (also shown under Settings → Messages).
 - On your phone the app starts with the list of groups, so you first see what you missed.
 - You see how many new messages each group has. A purple **@** next to the counter means someone mentioned you. A **NIEUW** (new) line shows where you left off. When you read back, the top shows which day the messages are from, and the arrow down shows how many have come in since.
-- Swipe a message to the left to reply. Tap a message for its details: region, hops and, under **Gehoord via** (heard via), the repeaters it came through (tap a repeater for the full path). Of older messages only the first copy is kept; the screen says so.
+- Swipe a message to the left to reply. Tap a message for its details: region, hops and, under **Gehoord via** (heard via), the repeaters it came through (ten at most; tap one of the first four for the path, up to 20 hops). Of older messages only the first copy is kept; the screen says so.
 
 ### Messages (*Berichten*)
 - Send a **private message** to one person with **+ Nieuw bericht** (new message). Only the two of you can read it.
@@ -57,7 +72,7 @@ Tip: put the page on your home screen (Share → Add to Home Screen) and it open
 
 ### Managing repeaters (optional)
 Under Settings (*Instellingen*), in the **Expert** group, turn on **Repeaterbeheer** (repeater management). This also works with Expert off. A *Repeaters* tab then appears at the top of the settings.
-- You see the repeaters you added yourself and the repeaters your node hears nearby (up to 3 hops). Search and filter are available.
+- You see the repeaters you added yourself and the repeaters your node hears nearby (all, direct, or nearby: 1 to 4 hops). You can also search.
 - Tap a repeater for its **status** (voltage, uptime, airtime, noise floor, counters, alerts), its **version**, the **neighbours** it hears and a **ping**. This works for every repeater.
 - With the **admin password** you can also **configure** the repeater: name and location, radio, behaviour, adverts, contact details, passwords and regions. Every card shows whether a change succeeded. If you know the MeshCore commands, you can also use the **CLI** (terminal).
 - Every command to a repeater takes a few seconds, because each request and each answer travels over LoRa.
@@ -123,6 +138,7 @@ Want to read or change the code? [CODE.en.md](CODE.en.md) explains what each par
 - **F242**: testing the clock behind a FRITZ!Box, which made the NTP function more robust
 - **[HarmvandenBrink](https://github.com/HarmvandenBrink/MC7580)**: getting the Heltec V4 to work in his own fork, the fix for the small screen of the V4 and the idea to choose how long the screen stays on
 - **Z80**: testing the repeater management, which led to it being worked out further and running more smoothly
+- **Ton**: helping with the solution for difficult Wi-Fi networks and testing it
 - **Claude** (Anthropic): the many hours together and the great discussions while building
 
 MC7580 is built on [MeshCore](https://github.com/meshcore-dev/MeshCore) (MIT, Scott Powell / rippleradios.com) and uses, among others, RadioLib, ESPAsyncWebServer, the Adafruit SSD1306/GFX libraries, Crypto, RTClib and Orson Peters' ed25519 (see `lib/ed25519/license.txt`), each under its own licence. All code in the web page is written from scratch. The design is inspired by well-known chat apps, but no code, font or imagery from other apps has been used, and MC7580 is not affiliated with them.

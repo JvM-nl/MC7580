@@ -22,13 +22,28 @@ Chat via LoRa-mesh, vanuit je browser. MC7580 is firmware voor de **Heltec V3** 
 - Een wifi-netwerk thuis
 - Een telefoon of computer met een browser
 
+## Flashen
+De eerste keer zet je MC7580 erop met de webflasher van MeshCore. Je hoeft niets te installeren.
+
+1. Download bij [Releases](../../releases) het bestand voor je bord: `mc7580-v3-merged.bin` of `mc7580-v4-merged.bin`.
+2. Sluit de antenne aan en verbind je Heltec met een USB-datakabel met je computer.
+3. Open <https://meshcore.io/flasher> in **Chrome** of **Edge**.
+4. Klik bovenin op **Custom Firmware** (op een smal scherm alleen het icoon van een blaadje met een vraagteken). Je bestanden openen meteen: kies het `merged.bin`-bestand dat je net hebt gedownload.
+5. De flasher meldt dat het een *merged* bestand is en zet **Erase Flash** zelf aan. Dat klopt, laat het zo en ga door.
+6. Klik op **Flash** en kies de USB-poort van je Heltec.
+7. Klaar? Ga verder met *Verbind met wifi* hieronder.
+
+**Let op:** hierbij wordt het hele bord gewist, ook je sleutel en instellingen. Staat er al MeshCore of MC7580 op en wil je je sleutel houden, bewaar die dan eerst.
+
+Wordt het bord niet gevonden? Houd **PRG** ingedrukt, druk kort op **RST**, laat **PRG** los en probeer het opnieuw. Updaten doe je daarna zonder kabel, met het bestand waar `upgrade` in de naam staat ([uitleg](TECHNISCH.md#flashen-en-updaten)).
+
 ## Snel starten
-1. **Flash de firmware.** Download bij [Releases](../../releases) `mc7580-v3-merged.bin` voor de Heltec V3, of `mc7580-v4-merged.bin` voor de Heltec V4 (niet getest), en zet die op je apparaat (stap voor stap in [TECHNISCH.md](TECHNISCH.md#flashen-en-updaten)). Neem altijd het bestand dat bij jouw bord hoort: de bestanden voor V3 en V4 zijn niet uitwisselbaar.
+1. **Flash de firmware**, zie [Flashen](#flashen) hierboven. Neem altijd het bestand dat bij jouw bord hoort: de bestanden voor de Heltec V3 en V4 (niet getest) zijn niet uitwisselbaar.
 2. **Verbind met wifi.** Kies op je telefoon het netwerk `MC7580-Setup`, open <http://192.168.4.1> en kies je eigen wifi.
    Valt je wifi later weg (router of stroom uit) en staat inloggen met wachtwoord aan, dan zet de node na ongeveer een minuut een open noodnetwerk `MC7580` aan, bereikbaar op <http://192.168.4.1>. Elke 2 minuten zoekt hij je wifi (nooit zolang er een telefoon op het noodnetwerk zit) en schakelt terug zodra hij die ziet. Zonder wachtwoord komt er geen noodnetwerk: krijgt je wifi een andere naam of een ander wachtwoord terwijl de node draait, haal dan de stroom van de node en zet hem weer aan. Hij start dan `MC7580-Setup`, zodat je de nieuwe gegevens kunt invullen.
 3. **Chat.** Open daarna <http://mc7580.local> in je browser. Kies een naam bij de instellingen en je kunt meepraten. Twee nodes op één netwerk? Geef ze elk een eigen hostnaam (Instellingen → Wifi, met Expert aan): bij `dwst` is het adres <http://dwst.local>. Leeg laten betekent `mc7580`.
 
-Tip: zet de pagina op je beginscherm (Deel → Zet op beginscherm), dan opent hij als een app.
+Tip: zet de pagina op je beginscherm (Deel → Zet op beginscherm), dan opent hij als een app. Heb je Android? Zie [Als app op je startscherm](PROBLEMEN.md#als-app-op-je-startscherm).
 
 **Lukt er iets niet**, bijvoorbeeld de wifi? Kijk in [PROBLEMEN.md](PROBLEMEN.md). Daar staat per probleem wat je kunt doen, en wat elke regel in het log betekent.
 
@@ -40,7 +55,7 @@ Tip: zet de pagina op je beginscherm (Deel → Zet op beginscherm), dan opent hi
 - De **regio** (bijvoorbeeld `nl-ut`) bepaalt hoe ver je bericht de mesh in gaat. **Elke groep heeft zijn eigen regio**: `#gelderland` kan `nl-ge` zijn, `public` `nl` en `#markthuis` `nl-ut`. Je kiest hem met de regio-knop bovenin de groep. Daar staat **één eigen lijst met regio's, voor alle groepen dezelfde**: je voegt er zelf een toe (*Voeg toe*), tikt op een regio om hem voor deze groep te kiezen en haalt hem met het kruisje weer uit de lijst. De regio van elke groep blijft **bewaard**, ook na een herstart van de node. Onderaan staat de **standaardregio**: die gebruiken privéberichten, adverts en groepen zonder eigen regio (ook te zien bij Instellingen → Berichten).
 - Op je telefoon begint de app met de groepenlijst, zodat je eerst ziet wat je gemist hebt.
 - Je ziet per groep hoeveel nieuwe berichten er zijn. Staat er een paarse **@** naast de teller, dan heeft iemand jou genoemd. Een **NIEUW**-lijn laat zien waar je gebleven was. Lees je iets terug, dan zie je bovenin van welke dag de berichten zijn, en op het pijltje naar beneden hoeveel er intussen zijn bijgekomen.
-- Veeg een bericht naar links om erop te antwoorden. Tik op een bericht voor de details: regio, hops en onder **Gehoord via** de repeaters waarlangs het kwam (tik op een repeater voor het volledige pad). Van oudere berichten is alleen de eerste kopie bewaard; dat staat er dan bij.
+- Veeg een bericht naar links om erop te antwoorden. Tik op een bericht voor de details: regio, hops en onder **Gehoord via** de repeaters waarlangs het kwam (maximaal tien; tik op een van de eerste vier voor het pad, tot 20 hops). Van oudere berichten is alleen de eerste kopie bewaard; dat staat er dan bij.
 
 ### Berichten
 - Stuur een **privébericht** aan één persoon met **+ Nieuw bericht**. Alleen jullie tweeën kunnen het lezen.
@@ -53,7 +68,7 @@ Tip: zet de pagina op je beginscherm (Deel → Zet op beginscherm), dan opent hi
 
 ### Repeaters beheren (optioneel)
 Zet bij Instellingen, in de groep **Expert**, **Repeaterbeheer** aan (dat kan ook met Expert uit). Bovenaan de instellingen verschijnt dan het tabblad *Repeaters*.
-- Je ziet de repeaters die je zelf toevoegde en de repeaters die je node in de buurt hoort (tot 3 hops ver). Zoeken en filteren kan.
+- Je ziet de repeaters die je zelf toevoegde en de repeaters die je node in de buurt hoort (alle, direct, of dichtbij: 1 tot 4 hops). Zoeken kan ook.
 - Tik op een repeater voor de **status** (spanning, bedrijfstijd, zendtijd, ruisvloer, aantallen, meldingen), de **versie**, de **buren** die hij hoort en een **ping**. Dat werkt voor elke repeater.
 - Met het **beheerderswachtwoord** kun je de repeater ook **instellen**: naam en plaats, radio, gedrag, adverts, contactgegevens, wachtwoorden en regio's. Elke kaart laat zien of een wijziging is gelukt. Wie de opdrachten van MeshCore kent, kan ook de **CLI** (terminal) gebruiken.
 - Elke opdracht aan een repeater duurt een paar seconden, want vraag en antwoord gaan over LoRa.
@@ -119,6 +134,7 @@ Wil je de code lezen of aanpassen? In [CODE.md](CODE.md) staat wat elk onderdeel
 - **F242**: het testen van de klok achter een FRITZ!Box, waardoor de NTP-functie nu robuuster is
 - **[HarmvandenBrink](https://github.com/HarmvandenBrink/MC7580)**: het aan de praat krijgen van de Heltec V4 in zijn eigen fork, de oplossing voor het schermpje van de V4 en het idee om zelf te kiezen hoe lang het schermpje aan blijft
 - **Z80**: het testen van het repeaterbeheer, waardoor dat verder is uitgewerkt en nu soepeler werkt
+- **Ton**: het helpen aan de oplossing voor lastige wifinetwerken en het testen ervan
 - **Claude** (Anthropic): de vele uren samen en de geweldige discussies tijdens het bouwen
 
 MC7580 is gebouwd op [MeshCore](https://github.com/meshcore-dev/MeshCore) (MIT, Scott Powell / rippleradios.com) en gebruikt onder meer RadioLib, ESPAsyncWebServer, de Adafruit SSD1306/GFX-bibliotheken, Crypto, RTClib en Orson Peters' ed25519 (zie `lib/ed25519/license.txt`), elk onder hun eigen licentie. Alle code in de webpagina is zelf geschreven. De vormgeving is geïnspireerd door bekende chat-apps, maar er is geen code, lettertype of beeldmateriaal van andere apps gebruikt, en MC7580 heeft er geen verband mee.

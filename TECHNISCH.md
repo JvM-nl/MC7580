@@ -149,6 +149,7 @@ Dit is wat er werkelijk over de lucht gaat. Wie vragen heeft over "waarom komt d
 ## Groepen, regio en bereik
 - Een hashtag-groep krijgt zijn sleutel uit de naam (`#wandelen`); een privégroep gebruikt een eigen sleutel. `public` is de openbare groep van MeshCore.
 - De **regio** (scope) is een filter voor repeaters: een bericht met regio `nl-ut` wordt alleen doorgestuurd door repeaters die die regio kennen (MeshCore 1.10 of nieuwer). De node zet de gekozen regio op alles wat hij als flood verstuurt: groepsberichten, adverts en privéberichten die als flood gaan. Een privébericht dat via een bekende route gaat, heeft geen regio. **Elke groep heeft zijn eigen regio**: de node onthoudt per groep welke regio erbij hoort (in flash, `/gscope`, dus ook na een herstart). De **standaardregio** (Instellingen) geldt voor privéberichten, adverts en groepen zonder eigen regio. De lijst met regio's in het regiomenu is je eigen lijst, voor alle groepen dezelfde; hij staat bij de favorieten op de node (`/favs.json`), dus op elke telefoon hetzelfde.
+- **Zendbudget.** In de band 869,4 tot 869,65 MHz mag een zender hooguit 10% van de tijd zenden: 6 minuten per uur. De node bewaakt dat zelf en komt er in geen enkel uur overheen, ook niet vlak na een herstart. Hij kan ongeveer een halve minuut achter elkaar zenden; daarna komt er per minuut ruim 5 seconden bij en wacht een bericht zo nodig even. Bij gewoon gebruik merk je dat niet: een bericht duurt op SF7 en 62,5 kHz minder dan een seconde. Dit is vast en geen instelling.
 - Komen je adverts of berichten niet aan terwijl de ontvanger wel in bereik is, probeer dan dezelfde regio als de repeaters in jouw buurt.
 - Een groep of regio waar je op dat moment in zit, kun je ook verwijderen. De pagina stapt dan eerst naar een andere groep (de eerste favoriet die aanstaat, anders `public`; bij een regio: geen regio) en wist daarna de oude.
 - **Pad-hashgrootte** (Instellingen → Berichten, met Expert aan): een bericht dat als flood door de mesh gaat, noteert van elke repeater onderweg een stukje van zijn sleutel. Standaard 2 bytes per repeater, dus maximaal 32 hops (de ruimte voor het pad is 64 bytes). Met 1 byte zijn dat 64 hops, met 3 bytes 21. Meer bytes betekent minder kans dat twee repeaters met dezelfde hash door elkaar worden gehaald. Kies 1 byte als repeaters in jouw buurt je berichten niet doorgeven: oudere repeater-firmware kan met langere paden niet overweg.
@@ -193,12 +194,12 @@ Een tabblad op de achtergrond vraagt zelf niet om nieuwe berichten. Staat *Brows
 ## Opslag en limieten
 | Wat | Waar | Hoeveel |
 |---|---|---|
-| Groepsberichten | werkgeheugen van de node | 200 berichten samen; bij vol gaan eerst de oudste van gewone groepen weg, dan van favorieten |
+| Groepsberichten | werkgeheugen van de node | 200 berichten samen; bij vol gaat eerst weg wat een telefoon al heeft opgehaald (die houdt zelf 120 per groep), daarna het oudste van de groep die het verst boven zijn deel zit. Een groep met een ster mag anderhalf keer zoveel houden als een gewone groep; wat een stille groep niet gebruikt, gaat naar de drukke groepen. Privéberichten blijven het langst. Een rood aantal in de lijst betekent dat er ongelezen berichten gewist zijn |
 | Groepen op de achtergrond | node | tot 8 groepen |
 | Privégesprekken (naam en sleutel) | flash van de node | maximaal 6 |
 | Pad-hashgrootte | flash van de node | 1, 2 of 3 bytes (standaard 2) |
 | Privéberichten | werkgeheugen van de node; kopie op je telefoon | op de telefoon de nieuwste 120 per gesprek |
-| Gehoorde adverts | werkgeheugen van de node; kopie op je telefoon | node 64, telefoon 200 |
+| Gehoorde adverts | werkgeheugen van de node; kopie op je telefoon | node 64, telefoon 400 |
 | Instellingen, sleutel, favorieten | flash van de node | |
 
 ## Console

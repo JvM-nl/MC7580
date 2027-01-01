@@ -113,6 +113,12 @@ Flash wears out and writing blocks. That is why handlers only set a flag (`reps_
 
 The contact list belongs to the mesh task. For the page, `dmTick()` copies the learned route of each conversation to `conv_path[]` once a second (under the mutex). `/api/convs` reads that copy, and so never touches the contact list itself.
 
+### Rule 5: the node must be able to run for months
+
+- `millis()` starts again at 0 after 49.7 days. So always compare a **difference** (`millis() - start > duration`). A comparison by sign (`(int32_t)(moment - millis()) > 0`) is only allowed when `moment` never gets older than 24 days: after that it seems to lie in the future again. For the time since the start there is `upSecs()`.
+- `careTick()` clears old moments and restarts the node when the radio has not listened for two minutes, when nothing was heard for a day (after hearing something before), or when the memory has been nearly full for a quarter of an hour. After the restart the log tells the reason.
+- If `loop()` hangs for 30 seconds, the task watchdog restarts the node.
+
 ## Firmware, part by part
 
 ### Configuration and preferences (`WebPrefs`)
@@ -125,18 +131,18 @@ All messages, from all groups and conversations, share **one fixed pool** of `MA
 
 Every message has a **tag** (`ch`): the first two bytes of the group's key. For a conversation it is the tag of `"@" + 8 hex digits of the key` (`dmTag`). That way a message belongs to one list without the name being in every message.
 
-When the pool is full, the **oldest message of the least important kind** goes (`allocSlot`):
-1. ordinary groups (class 0),
-2. favourite groups (class 1),
-3. private messages (class 2).
+When the pool is full, `allocSlot` (using `dropRank`) always picks the **oldest** message of the first kind there is:
+1. messages a browser has already fetched (`got`); 25 of each group do stay (`GRP_KEEP`),
+2. messages of the group that is furthest above its share,
+3. private messages.
 
-Within one class the oldest of **all** groups goes, so a quiet group keeps its history while a busy group wears itself out. `refreshChannels()` fills the table `cls_tag/cls_val` and calls `purgeExcept()`, which throws away at once messages of groups you no longer follow.
+The share of a group follows from its weight: a favourite counts for 3, an ordinary group for 2. The group with the most messages per weight gives. So a favourite keeps one and a half times as many messages, a busy group cannot empty a quiet one, and what a quiet group does not use goes to the busy groups by itself. `cls_gone[]` remembers per group the time of the newest received message that disappeared this way (`/api/seen`, field `g`); if that is later than where you stopped reading, the page colours the number red (`lost()`). `refreshChannels()` fills the table `cls_tag/cls_val` and calls `purgeExcept()`, which throws away at once messages of groups you no longer follow.
 
 `rgIndex()` keeps per message the name of the region in which it was received or sent (a table of 8 names). If the table is full, messages of the displaced name get "unknown region", so there is never a wrong name.
 
 ### Delivery status and echoes
-Your own message has `state`: 0 queued, 1 sent, 2 heard back through a repeater (or, for a private message: confirmed). `echoes[]` keeps up to four heard copies of the last eight own messages, with their path and SNR, for the detail screen.
-Received messages get the same through `rxc[]`: `logRx` (so before duplicates are filtered) keeps per packet hash up to four copies with path and SNR (only group and private messages, 12 slots, about 3.4 kB of RAM; packets from channels we do not have are never linked and only overwrite unlinked slots, so the copies of the last eleven or so displayed messages are kept). As soon as the message is stored, `rxcLink()` links the slot to the message id; `/api/msg` returns them as `e`, just as for own messages.
+Your own message has `state`: 0 queued, 1 sent, 2 heard back through a repeater (or, for a private message: confirmed). `echoes[]` keeps up to ten heard copies of the last five own messages for the detail screen: the first four with their path and SNR, the next six only with the last repeater, the number of hops and SNR (`copyAdd()`). Of every path we keep the last 40 bytes (`PATH_KEEP`, 20 hops of 2 bytes); the real number of hops stays known, so the page shows the missing first hops as *Geen info beschikbaar* (no info available).
+Received messages get the same through `rxc[]`: `logRx` (so before duplicates are filtered) keeps per packet hash up to ten copies in the same way (only group and private messages, 12 slots, about 2.6 kB of RAM; packets from channels we do not have are never linked and only overwrite unlinked slots, so the copies of the last eleven or so displayed messages are kept). As soon as the message is stored, `rxcLink()` links the slot to the message id; `/api/msg` returns them as `e`, just as for own messages.
 
 ### Auto-retry (`RetrySlot`, `retryTick`)
 If nobody hears your message back through a repeater, the node sends it again: at most `RETRY_MAX` (3) times, waiting `RETRY_SECS` (5) seconds after every real transmission. The resend gets a new timestamp and so a new packet hash; otherwise repeaters would throw it away as a duplicate. On or off through `retry_prefs.on` (off by default; switch in the settings).
@@ -172,7 +178,8 @@ Every received packet adds its estimated transmission time (airtime) to a bucket
 | Method | What and why |
 |---|---|
 | `allowPacketForward` → `false` | The node **never repeats** other people's packets. It is a user, not a repeater |
-| `getAirtimeBudgetFactor`, `calcRxDelay` | No transmit budget and no wait time, because the node does not forward anyway |
+| `getAirtimeBudgetFactor`, `getDutyCycleWindowMs` | Transmit budget: never more than 6 minutes of sending in any hour (10%, the legal limit). It allows 33 seconds in a row, after that a good 5 seconds per minute are added |
+| `calcRxDelay` | No wait time, because the node does not forward anyway |
 | `isAutoAddEnabled` → `false` | No automatic contact list; you manage conversations yourself |
 | `onDiscoveredContact` | Every advert passes here: count (`adv_all/adv_chat/adv_rep`), remember repeater names, put in `heard[]`, and call `dmCatch()` for people |
 | `onChannelMessageRecv` | A group message: determine the region (own scope or a name from the watch list) and store it with `addMsg` |
@@ -220,7 +227,7 @@ For the page, the node does what the official MeshCore app does for a repeater. 
 - **Console.** `rptCmd` is the matching console command `rpt`, meant for investigation.
 
 ### Network, clock and display
-- `startWifi()`: tries your wifi (20 seconds). If that fails, the node starts the open access point `MC7580-Setup` for the first setup. If a wifi name is stored and nobody has visited the setup page for 5 minutes, the node restarts to try again (for example after a power cut where the router is still starting up). If login is on, the node starts the emergency network instead after a failed start (see `fbTick()`).
+- `startWifi()`: tries your wifi (20 seconds). If that fails while the network was heard, `wifiOtherWays()` makes two attempts of 15 seconds: WPA2 only (PMF off, so no WPA3 either) and WPA2 only at 11 dBm. `wifi_way` remembers until the restart what worked. For those two the driver's automatic reconnect is off, because it writes the settings again and turns PMF back on; `fbTick()` then does it every 20 seconds with `wifiGo()`. If nothing works, the node starts the open access point `MC7580-Setup` for the first setup. If a wifi name is stored and nobody has visited the setup page for 5 minutes, the node restarts to try again (for example after a power cut where the router is still starting up). If login is on, the node starts the emergency network instead after a failed start (see `fbTick()`).
 - `fbTick()` / `fbStart()` / `fbStop()`: emergency network `MC7580` (open, only with a login password). After 60 s without wifi: AP+STA mode, automatic reconnect off. Every 120 s an asynchronous scan, only if no phone is on the emergency network; if the stored wifi is seen, `WiFi.begin()`, and once connected the emergency network goes off (NTP and mDNS again). Without a login password the emergency network stops. `ap_mode` (setup network) stays separate; the "ap" field in `/api/state` stays tied to that.
 - `WiFi.setSleep(false)`: no wifi sleep mode, so the page answers immediately.
 - The clock comes from NTP (`ntppool1.time.nl`, etc.; `ntpStart()`). `ntp_ok` is only set when an NTP server really answers (the SNTP callback, `ntp_got`), not because the system clock is filled in: that already gets a start date at boot. If it fails, `ntpStart()` asks the next server from `ntpName()` (time.nl, the router, pool.ntp.org), every 20 seconds in the first round and every 5 minutes after that; after that round `ntpWhy()` writes the reason to the log. Until then the page sets the clock to the phone's time: through `/api/time` (`pending_set_time`) and when sending (`pending_browser_time`).
@@ -230,7 +237,8 @@ For the page, the node does what the official MeshCore app does for a repeater. 
 - **`host_name` / `hostNorm()` / `hostLoad()` / `hostSave()`**: the name of the node on the network (`<name>.local`). It lives in its own file `/hostname` (empty or missing = `mc7580`), so the stored settings do not change. `hostNorm` keeps only `a-z`, `0-9` and `-`. Used by `WiFi.setHostname`, `MDNS.begin` and the OLED screen; the page sends it with the other settings and it takes effect after the restart. A name without a dot or ending in `.local` passes `crossSite()`.
 - **`crossSite()` / `denyCross()`**: a page on the internet could make your browser send to `http://mc7580.local`. Requests that come from another site (`Sec-Fetch-Site`), with a foreign `Origin`, or with a host name that is not the node itself (against DNS rebinding), are refused. Valid are an IP address, `mc7580.local` or a name without a dot. For the write routes this is always on. The read routes with messages and conversations (`/api/messages`, `/api/msg`, `/api/convs`, `/api/adverts`) go through `denyRead()`, which only applies the check if you have set `set crosssite on` in the console (`cross_read`, off by default, stored as the third byte of `/radiox`). That is a choice because a host name with a dot then also blocks reading; an IP address and `mc7580.local` always work.
 - **The lock** (`lock_on`, `isLocked`, `denyLocked`): when locked the node only allows reading, sending and switching between known groups and regions. The password is only a hash (SHA-256 with a prefix) in `/lock`. A wrong attempt delays 3 seconds (`lock_cool`). Unlocked stays valid for 10 minutes and is extended on use. The explanation for users is in [TECHNISCH.en.md](TECHNISCH.en.md#access-and-locking).
-- **`heapLow()`**: if free memory drops below 30 kB, the larger routes refuse with 503 instead of letting the node hang.
+- **`denyHeap(r)`**: if free memory drops below 30 kB, the larger routes refuse with 503 instead of letting the node hang.
+- **`sendFresh(r, type, text)`**: an answer the browser must never keep (`Cache-Control: no-store`), for keys, logins and the console.
 - **Keys do not leave the node unasked**: `/api/state` only shows the *names* of private groups. Requesting a group key (`/api/keyget`) or exporting your identity (`/api/id/export`) are separate POST routes that sit behind the lock.
 
 ### CPU measurement (`cpuTick`)
@@ -301,7 +309,7 @@ All of the node's own files go through `fileSave()`: first a complete copy (`nam
 | `dwst_favs` | copy of the favourites (groups and regions, what you added and turned off); the node also keeps them in `/favs.json` |
 | `dwst_hd` | the list of names ever heard (at most 12 per kind; when full the one not heard longest goes). Only on the phone, never in the node's flash memory |
 | `dwst_names` | recent senders for the `@` suggestions |
-| `dwst_adv`, `dwst_advx`, `dwst_advz` | heard adverts (max 200), what you deleted and when you erased everything |
+| `dwst_adv`, `dwst_advx`, `dwst_advz` | heard adverts (max 400), what you deleted and when you erased everything |
 | `dwst_alias` | names you gave to people yourself |
 | `dwst_rpt` | repeater management on or off |
 | `dwst_rpo` | your own repeaters: short key → name (never a password) |
@@ -356,7 +364,9 @@ Everything the page needs. All POST routes go through `denyCross`. Whatever chan
 | `GET /api` | Overview of the diagnostic routes. **Deliberately last**, otherwise it also catches the routes below it |
 | `/update` | The page comes from `app/update_page.h` (a page of its own registered before the library's); the upload itself (POST) is done by AsyncElegantOTA. Behind `otaGate`: only if the node is not locked, you are logged in and the request does not come from another site. The page works out the MD5 itself (the library demands it), checks that the file begins with the byte `0xE9`, follows the progress and waits with `/ping` until the node is back |
 
-Message numbering (`id`) counts up during a session and starts again at 1 after a restart. The page remembers per group the last id it saw (`last`) and only asks for what came after.
+Message numbering (`id`) counts up during a session and starts again at 1 after a restart. The page remembers per group the last id it saw (`last`) and only asks for what came after. It recognises a restart by the moment the node started (the phone's clock minus `up`, `bootAt`): if that is more than a minute later than before, it starts again (`nodeNew()`). That also works when the phone was asleep during the restart.
+
+A **private message** is kept in the node without the name, as `": text"`: name and text together do not always fit in the 163 characters. The page puts the name back when it fetches the message, so the history on the phone simply holds `Name: text`.
 
 ## The web page
 
@@ -459,7 +469,7 @@ The colours are CSS variables (`--acc`, `--gc`, `--sgb`, `--sgp`, `--sgt`, ...) 
 2. Start with `if (denyCross(r)) return;` and (if it changes something) `if (denyLocked(r)) return;`.
 3. Check all input (length, hex, characters) before you store anything.
 4. Does it touch the mesh or flash? Put it in a `pending_*` variable and handle it in `loop()`. Report "429 even wachten" (wait a moment) if a job is still open.
-5. Building an answer from shared tables? Do it under `mtx`, keep it short and check `heapLow()` for big answers.
+5. Building an answer from shared tables? Do it under `mtx`, keep it short and start big answers with `if (denyHeap(r)) return;`.
 6. Never put a route under an existing route's name: ESPAsyncWebServer lets `/api/x` also match `/api/x/...`. Use flat names such as `/api/pushtest` and `/api/rptpw`.
 
 ### A new setting

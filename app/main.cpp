@@ -1,16 +1,18 @@
-// MeshCore web chat: a minimal companion for ONE public (hashtag) channel.
-// Everything runs on the board: LoRa mesh + wifi + a small web page to read and post.
-// No repeating, no DMs, no adverts. Identity is generated on first boot.
+// MC7580: a MeshCore companion with its own web page. Everything runs on the board: LoRa mesh, wifi and the page
+// (group chats, private messages, managing repeaters). It never repeats traffic of others. What does what: see CODE.md.
 
 #include <Arduino.h>
 #include <Mesh.h>
 #include <SPIFFS.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ESPmDNS.h>
 #include <time.h>
 #include <esp_sntp.h>
+#include <esp_task_wdt.h>
+#include <esp_timer.h>
 #include <strings.h>
 #include <esp_freertos_hooks.h>
 #include <esp_system.h>
@@ -126,6 +128,9 @@ static void saveRadioX() {
 }
 
 /* ---- log: everything printed goes to the serial port AND into a ring buffer that the web console reads ---- */
+// seconds since the start. millis() starts again at 0 after 49.7 days, this one does not
+static uint32_t upSecs() { return (uint32_t)(esp_timer_get_time() / 1000000LL); }
+
 #define LOG_SIZE 6144
 static char log_buf[LOG_SIZE];
 static volatile uint32_t log_total = 0;            // bytes written since boot; the buffer holds the last LOG_SIZE of them
@@ -136,7 +141,7 @@ class LogPrint : public Print {
   size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t* b, size_t n) override {   // every line starts with the seconds since the start: [75s]
     char pre[16];
-    int pn = snprintf(pre, sizeof(pre), "[%us] ", (unsigned)(millis() / 1000));
+    int pn = snprintf(pre, sizeof(pre), "[%us] ", (unsigned)upSecs());
     size_t from = 0;
     for (size_t i = 0; i < n; i++) {
       if (bol_ser && b[i] != '\n' && b[i] != '\r') {
@@ -169,7 +174,7 @@ static float cpu_core[2] = {0, 0};        // percent busy per core, 1 minute ave
 
 /* ------------------------------ CONFIGURATION ------------------------------ */
 
-#define FIRMWARE_VER_TEXT "MC7580 v4.4"
+#define FIRMWARE_VER_TEXT "MC7580 v4.4.1"
 #ifndef GIT_COMMIT
   #define GIT_COMMIT "onbekend"      // set by scripts/progname.py
 #endif
@@ -308,6 +313,9 @@ static void normName(char* dst, size_t dst_size, const String& src, bool want_ha
 
 /* ------------------------------ MESSAGE STORE ------------------------------ */
 
+// Of a path we keep the last PATH_KEEP bytes: 20 repeaters of 2 bytes (40 of 1 byte, 13 of 3 bytes). The hop count in plen stays the real one.
+#define PATH_KEEP 40
+
 struct ChatMsg {
   uint32_t id;       // 0 = free slot
   uint32_t ts;
@@ -321,8 +329,9 @@ struct ChatMsg {
   uint8_t plen;      // received messages: raw path_len (hash count + hash size bits)
   int8_t snr;        // received messages: SNR of the last hop, x4
   uint16_t rc;       // transport code of the region (0 = none)
+  uint8_t got;       // 1 = a browser has fetched it (and keeps its own copy): the first to go when the pool is full
   uint8_t rg;        // region: 0 = none (no scope), 1 = a scope we do not know, 2.. = rg_tab[rg - 2]
-  uint8_t path[MAX_PATH_SIZE];   // repeater hashes the message passed through
+  uint8_t path[PATH_KEEP];   // repeater hashes the message passed through (the last ones, see pathKeep)
   char text[164];
 };
 
@@ -330,6 +339,18 @@ static ChatMsg msgs[MAX_MSGS];   // static: no heap fragmentation. One pool shar
 static uint32_t next_id = 1;
 static SemaphoreHandle_t mtx;
 static uint16_t active_tag = 0;   // tag of the channel we send on
+
+// how many repeaters of a path with this path_len we hold in PATH_KEEP bytes
+static int pathHeld(uint8_t plen) {
+  int hs = (plen >> 6) + 1, cnt = plen & 63;
+  if (hs > 3 || cnt * hs > MAX_PATH_SIZE) return 0;
+  return cnt * hs > PATH_KEEP ? PATH_KEEP / hs : cnt;
+}
+// store the end of the path (the repeaters nearest to us); a longer path loses its first hops
+static void pathKeep(uint8_t* to, const mesh::Packet* pkt) {
+  int hs = ((uint8_t)pkt->path_len >> 6) + 1, held = pathHeld((uint8_t)pkt->path_len);
+  memcpy(to, pkt->path + ((pkt->path_len & 63) - held) * hs, held * hs);
+}
 
 // the message with this id, or NULL when it is gone. Call with mtx held.
 static ChatMsg* slotOf(uint32_t id) {
@@ -340,31 +361,45 @@ static ChatMsg* slotOf(uint32_t id) {
 
 // How much a stored message is worth when the pool of MAX_MSGS is full: 0 = a normal channel, 1 = a favourite
 // (2 = the private conversations). The table is filled by purgeExcept() whenever the channel list changes.
-static uint16_t cls_tag[16];
-static uint8_t cls_val[16];
+#define CLS_N     16
+#define GRP_KEEP  25     // a group keeps this many, also when a browser already has them
+static uint16_t cls_tag[CLS_N];
+static uint8_t cls_val[CLS_N];
+static uint32_t cls_gone[CLS_N];   // time of the newest received message that was dropped because the pool was full (0 = none)
 static int cls_n = 0;
-static uint8_t clsOf(uint16_t tag) {
-  for (int k = 0; k < cls_n; k++) if (cls_tag[k] == tag) return cls_val[k];
-  return 0;
+static int clsAt(uint16_t tag) {   // place in the table, -1 = not there
+  for (int k = 0; k < cls_n; k++) if (cls_tag[k] == tag) return k;
+  return -1;
 }
 
-// a slot for a new message. A free one if there is any. Otherwise the oldest message of the least important kind
-// goes: first of the normal channels, then of the favourites, then of the direct messages. Within a kind the oldest
-// message of ALL its channels goes, so a quiet channel keeps its history while a busy one wears out its own.
-// Call with mtx held.
-static ChatMsg* allocSlot(uint16_t tag) {
-  (void)tag;
-  for (int i = 0; i < MAX_MSGS; i++) if (msgs[i].id == 0) return &msgs[i];
-  uint8_t low = 255;
+// how soon a message may go, highest first. First what a browser already has (but a group keeps GRP_KEEP of those).
+// Then the group that is the most above its share gives: a favourite may hold one and a half times as many as a normal
+// group (cnt/3 against cnt/2). What a quiet group does not use goes to the busy ones by itself. Private messages go last.
+static uint16_t dropRank(const ChatMsg& m, const uint8_t* cnt) {
+  int k = clsAt(m.ch);
+  if (k < 0) return 65535;
+  if (cls_val[k] >= 2) return 0;
+  if (m.got && cnt[k] > GRP_KEEP) return 65535;
+  return cnt[k] * (cls_val[k] ? 2 : 3);
+}
+
+// a slot for a new message: a free one if there is any, otherwise the oldest one with the highest rank. Call with mtx held.
+static ChatMsg* allocSlot() {
+  uint8_t cnt[CLS_N] = {0};
   for (int i = 0; i < MAX_MSGS; i++) {
-    uint8_t c = clsOf(msgs[i].ch);
-    if (c < low) low = c;
+    if (msgs[i].id == 0) return &msgs[i];
+    int k = clsAt(msgs[i].ch);
+    if (k >= 0) cnt[k]++;
   }
-  ChatMsg* o = NULL;
-  for (int i = 0; i < MAX_MSGS; i++) {
-    if (clsOf(msgs[i].ch) == low && (!o || msgs[i].id < o->id)) o = &msgs[i];
+  ChatMsg* o = &msgs[0];
+  uint16_t top = dropRank(*o, cnt);
+  for (int i = 1; i < MAX_MSGS; i++) {
+    uint16_t r = dropRank(msgs[i], cnt);
+    if (r > top || (r == top && msgs[i].id < o->id)) { top = r; o = &msgs[i]; }
   }
-  return o ? o : &msgs[0];
+  int k = clsAt(o->ch);
+  if (k >= 0 && o->kind == 0 && o->ts > cls_gone[k]) cls_gone[k] = o->ts;
+  return o;
 }
 
 // names of the regions that messages were received or sent in (the details screen shows them). A message holds an index.
@@ -391,7 +426,7 @@ static uint8_t rgIndex(const char* name) {
 
 static uint32_t addMsg(uint32_t ts, uint8_t hops, uint8_t kind, const char* text, const mesh::Packet* pkt, uint16_t tag, uint8_t rg = 0, uint16_t rc = 0) {
   xSemaphoreTake(mtx, portMAX_DELAY);
-  ChatMsg& m = *allocSlot(tag);
+  ChatMsg& m = *allocSlot();
   uint32_t id = next_id++;
   m.id = id;
   m.ts = ts;
@@ -402,16 +437,15 @@ static uint32_t addMsg(uint32_t ts, uint8_t hops, uint8_t kind, const char* text
   m.echo = 0;
   m.retries = 0;
   m.fail = 0;
+  m.got = 0;
   m.plen = 0;
   m.snr = 0;
   m.rg = rg;
   m.rc = rc;
   if (pkt) {
-    int n = pkt->getPathByteLen();
-    if (n > MAX_PATH_SIZE) n = MAX_PATH_SIZE;
     m.plen = (uint8_t)pkt->path_len;
     m.snr = pkt->_snr;
-    memcpy(m.path, pkt->path, n);
+    pathKeep(m.path, pkt);
   }
   strncpy(m.text, text, sizeof(m.text) - 1);
   m.text[sizeof(m.text) - 1] = 0;
@@ -422,8 +456,11 @@ static uint32_t addMsg(uint32_t ts, uint8_t hops, uint8_t kind, const char* text
 // drop the stored messages of channels that are no longer wanted (not active, not on the stored list) and note how much each kept channel is worth
 static void purgeExcept(const uint16_t* keep, const uint8_t* cls, int n) {
   xSemaphoreTake(mtx, portMAX_DELAY);
-  cls_n = n > 16 ? 16 : n;
-  for (int j = 0; j < cls_n; j++) { cls_tag[j] = keep[j]; cls_val[j] = cls[j]; }
+  if (n > CLS_N) n = CLS_N;
+  uint32_t gone[CLS_N];
+  for (int j = 0; j < n; j++) { int k = clsAt(keep[j]); gone[j] = k < 0 ? 0 : cls_gone[k]; }   // the order can change: the times move along
+  cls_n = n;
+  for (int j = 0; j < n; j++) { cls_tag[j] = keep[j]; cls_val[j] = cls[j]; cls_gone[j] = gone[j]; }
   for (int i = 0; i < MAX_MSGS; i++) {
     if (!msgs[i].id) continue;
     bool k = false;
@@ -534,16 +571,38 @@ static void retryTxDone(uint32_t id) {
 
 static void retryClearAll() { memset(rslots, 0, sizeof(rslots)); }
 
-// copies of our own messages heard back from repeaters (max 4 per message, last 8 messages)
-struct EchoRec { uint8_t plen; int8_t snr; uint8_t path[MAX_PATH_SIZE]; };
-struct EchoSlot { uint32_t id; uint8_t n; EchoRec e[4]; };
-static EchoSlot echoes[8];
+// Copies of a message, in the order we heard them: the first 4 with their path, the next 6 only with the repeater we heard them from.
+#define CP_PATH 4
+#define CP_LAST 6
+struct EchoRec { uint8_t plen; int8_t snr; uint8_t path[PATH_KEEP]; };
+struct EchoLast { uint8_t plen; int8_t snr; uint8_t h[3]; };
+struct Copies { uint8_t n; EchoRec e[CP_PATH]; EchoLast x[CP_LAST]; };
+
+static void copyAdd(Copies& c, const mesh::Packet* pkt) {   // call with mtx held
+  uint8_t pl = (uint8_t)pkt->path_len;
+  if (c.n < CP_PATH) {
+    EchoRec& r = c.e[c.n++];
+    r.plen = pl;
+    r.snr = pkt->_snr;
+    pathKeep(r.path, pkt);
+  } else if (c.n < CP_PATH + CP_LAST) {
+    EchoLast& r = c.x[c.n++ - CP_PATH];
+    r.plen = pl;
+    r.snr = pkt->_snr;
+    if (pathHeld(pl)) { int hs = (pl >> 6) + 1; memcpy(r.h, pkt->path + ((pl & 63) - 1) * hs, hs); }
+  }
+}
+
+// copies of our own messages heard back from repeaters (last 5 messages)
+#define ECHO_N 5
+struct EchoSlot { uint32_t id; Copies c; };
+static EchoSlot echoes[ECHO_N];
 static uint8_t echo_next = 0;
 
 static void echoInit(uint32_t id) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   EchoSlot& sl = echoes[echo_next];
-  echo_next = (echo_next + 1) % 8;
+  echo_next = (echo_next + 1) % ECHO_N;
   memset(&sl, 0, sizeof(sl));
   sl.id = id;
   xSemaphoreGive(mtx);
@@ -551,26 +610,17 @@ static void echoInit(uint32_t id) {
 
 static void echoAdd(uint32_t id, const mesh::Packet* pkt) {
   xSemaphoreTake(mtx, portMAX_DELAY);
-  for (int i = 0; i < 8; i++) {
-    EchoSlot& sl = echoes[i];
-    if (sl.id == id && sl.n < 4) {
-      EchoRec& r = sl.e[sl.n++];
-      int n = pkt->getPathByteLen();
-      if (n > MAX_PATH_SIZE) n = MAX_PATH_SIZE;
-      r.plen = (uint8_t)pkt->path_len;
-      r.snr = pkt->_snr;
-      memcpy(r.path, pkt->path, n);
-      break;
-    }
+  for (int i = 0; i < ECHO_N; i++) {
+    if (echoes[i].id == id) { copyAdd(echoes[i].c, pkt); break; }
   }
   xSemaphoreGive(mtx);
 }
 
 // received messages: every copy of a chat packet we hear (the same message arrives via several repeaters), kept for the details screen.
-// Slots are tied to the packet hash; when the message is stored (addMsg) the slot gets its id. 12 slots, 4 copies each, in RAM.
+// Slots are tied to the packet hash; when the message is stored (addMsg) the slot gets its id. 12 slots, in RAM.
 // Packets of channels we do not have are never linked: they only recycle unlinked slots, so the copies of the last ~11 shown messages stay.
 #define RXC_N 12
-struct RxCopySlot { uint8_t hash[MAX_HASH_SIZE]; uint32_t id; uint32_t seq; uint8_t n; EchoRec e[4]; };
+struct RxCopySlot { uint8_t hash[MAX_HASH_SIZE]; uint32_t id; uint32_t seq; Copies c; };
 static RxCopySlot rxc[RXC_N];
 static uint32_t rxc_seq = 0;
 
@@ -582,12 +632,12 @@ static void rxcAdd(const mesh::Packet* pkt) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   RxCopySlot* sl = NULL;
   for (int i = 0; i < RXC_N; i++) {
-    if (rxc[i].n && memcmp(rxc[i].hash, h, MAX_HASH_SIZE) == 0) { sl = &rxc[i]; break; }
+    if (rxc[i].c.n && memcmp(rxc[i].hash, h, MAX_HASH_SIZE) == 0) { sl = &rxc[i]; break; }
   }
   if (!sl) {   // a free slot, else the oldest unlinked one, else the oldest linked one
     int v = -1;
     for (int i = 0; i < RXC_N; i++) {
-      if (!rxc[i].n) { v = i; break; }
+      if (!rxc[i].c.n) { v = i; break; }
       bool ul = rxc[i].id == 0;
       if (v < 0) { v = i; continue; }
       bool vl = rxc[v].id == 0;
@@ -598,14 +648,7 @@ static void rxcAdd(const mesh::Packet* pkt) {
     sl->seq = ++rxc_seq;
     memcpy(sl->hash, h, MAX_HASH_SIZE);
   }
-  if (sl->n < 4) {
-    EchoRec& r = sl->e[sl->n++];
-    int n = pkt->getPathByteLen();
-    if (n > MAX_PATH_SIZE) n = MAX_PATH_SIZE;
-    r.plen = (uint8_t)pkt->path_len;
-    r.snr = pkt->_snr;
-    memcpy(r.path, pkt->path, n);
-  }
+  copyAdd(sl->c, pkt);
   xSemaphoreGive(mtx);
 }
 
@@ -615,7 +658,7 @@ static void rxcLink(const mesh::Packet* pkt, uint32_t id) {
   pkt->calculatePacketHash(h);
   xSemaphoreTake(mtx, portMAX_DELAY);
   for (int i = 0; i < RXC_N; i++) {
-    if (rxc[i].n && memcmp(rxc[i].hash, h, MAX_HASH_SIZE) == 0) { rxc[i].id = id; break; }
+    if (rxc[i].c.n && memcmp(rxc[i].hash, h, MAX_HASH_SIZE) == 0) { rxc[i].id = id; break; }
   }
   xSemaphoreGive(mtx);
 }
@@ -623,9 +666,9 @@ static void rxcLink(const mesh::Packet* pkt, uint32_t id) {
 // reception statistics per repeater = the last hop of a flooded packet (the one we hear directly).
 // heard: packets that came to us through it; echo: copies of our own messages it repeated. In RAM, restart at boot.
 #define HS_MAX 24
-struct HopStat { uint8_t sz; uint8_t h[3]; uint16_t heard; uint16_t echo; int8_t snr; };
+struct HopStat { uint8_t sz; uint8_t h[3]; uint32_t heard; uint32_t echo; int8_t snr; };   // 32 bits: 65535 packets is only a week or so in a busy mesh
 static HopStat hs_tab[HS_MAX];
-static uint16_t hs_direct = 0;      // flooded packets that came straight from the sender, no repeater in between
+static uint32_t hs_direct = 0;      // flooded packets that came straight from the sender, no repeater in between
 
 static void hopStat(const mesh::Packet* p, bool own) {
   if (p->isRouteDirect()) return;   // the path of a direct packet is the way still to go, not the way it came
@@ -633,7 +676,7 @@ static void hopStat(const mesh::Packet* p, bool own) {
   if (sz > 3 || cnt * sz > MAX_PATH_SIZE) return;
   xSemaphoreTake(mtx, portMAX_DELAY);
   if (cnt == 0) {
-    if (!own && hs_direct < 65535) hs_direct++;
+    if (!own) hs_direct++;
   } else {
     const uint8_t* h = p->path + (cnt - 1) * sz;
     int at = -1, empty = -1, low = 0;
@@ -646,8 +689,8 @@ static void hopStat(const mesh::Packet* p, bool own) {
     if (at < 0) at = empty >= 0 ? empty : low;   // a new repeater takes a free slot, or replaces the one we hardly hear
     HopStat& e = hs_tab[at];
     if (e.sz != sz || memcmp(e.h, h, sz) != 0) { memset(&e, 0, sizeof(e)); e.sz = sz; memcpy(e.h, h, sz); }
-    if (own) { if (e.echo < 65535) e.echo++; }
-    else { if (e.heard < 65535) e.heard++; e.snr = p->_snr; }
+    if (own) e.echo++;
+    else { e.heard++; e.snr = p->_snr; }
   }
   xSemaphoreGive(mtx);
 }
@@ -1189,6 +1232,15 @@ static uint16_t rpt_nb_total = 0, rpt_nb_off = 0;
 /* A note that survives a crash/restart (RTC memory is kept over a reset): which repeater step was running. The next boot logs it. */
 static RTC_NOINIT_ATTR uint32_t crumb_magic;
 static RTC_NOINIT_ATTR uint8_t crumb_step;
+// why the node restarted itself (kept over the restart, told in the log)
+static RTC_NOINIT_ATTR uint32_t self_magic;
+static RTC_NOINIT_ATTR uint8_t self_why;
+static void selfRestart(uint8_t why) {   // from loop() only
+  self_magic = 0x5E1F0042;
+  self_why = why;
+  if (reps_dirty) saveReps();
+  ESP.restart();
+}
 static inline void crumb(uint8_t s) { crumb_magic = 0xC0FFEE42; crumb_step = s; }
 static void rptSay(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void rptSay(const char* fmt, ...) {
@@ -1317,11 +1369,6 @@ static void watchSet(Watch* arr, const String& csv, bool is_channel) {
   free(tmp);
 }
 
-/* The same message often arrives several times (via different repeaters). The counters per group should count it once,
-   so the last 48 packet hashes are remembered and a copy of one of them is not counted again. */
-#define WSEEN_N 48
-static uint8_t wseen[WSEEN_N][8];
-static uint8_t wseen_next = 0;
 // we are mentioned in this group: the page shows an @ behind its counter until those messages are read
 static void watchAt(const char* name) {
   xSemaphoreTake(mtx, portMAX_DELAY);
@@ -1329,6 +1376,11 @@ static void watchAt(const char* name) {
   xSemaphoreGive(mtx);
 }
 
+/* The same message often arrives several times (via different repeaters). The counters per group should count it once,
+   so the last 48 packet hashes are remembered and a copy of one of them is not counted again. */
+#define WSEEN_N 48
+static uint8_t wseen[WSEEN_N][8];
+static uint8_t wseen_next = 0;
 static bool watchDup(const mesh::Packet* p) {
   uint8_t h[MAX_HASH_SIZE];
   p->calculatePacketHash(h);
@@ -1495,8 +1547,13 @@ class MyMesh : public BaseChatMesh {
   }
 
 protected:
-  float getAirtimeBudgetFactor() const override { return 1.0f; }
+  // the law (NL/EU, 869.4-869.65 MHz): send at most 10% of the time, 6 minutes per hour. A share of 1/(1+10) with a store of 6 minutes x 1/11:
+  // 33 s + 1/11 of an hour = 6 minutes, so no hour can go over it, not even the first one after a restart
+  float getAirtimeBudgetFactor() const override { return 10.0f; }
+  unsigned long getDutyCycleWindowMs() const override { return 360000; }
   int calcRxDelay(float score, uint32_t air_time) const override { return 0; }
+  // nothing heard for 10 minutes: recalibrate the receiver every 10 minutes (an SX1262 can become deaf after a strong signal). In a busy mesh this never runs
+  int getAGCResetInterval() const override { return millis() - lora_rx_ms > 600000UL ? 600000 : 0; }
   bool allowPacketForward(const mesh::Packet* packet) override { return false; }   // never repeat
 
   bool isAutoAddEnabled() const override { return false; }   // no contacts, but we learn repeater names
@@ -1525,7 +1582,7 @@ protected:
     dm_seen[dm_seen_next].h = th;
     dm_seen_next = (dm_seen_next + 1) % 8;
     char line[200];
-    snprintf(line, sizeof(line), "%s: %s", from.name, text);
+    snprintf(line, sizeof(line), ": %s", text);   // without the name (the page knows whose conversation it is): name + text would not fit and lose its end
     // 255 = it came over a known route: every repeater takes itself off that path, so the number of hops cannot be seen here (it is not "direct")
     rxcLink(pkt, addMsg(getRTCClock()->getCurrentTime(), pkt->isRouteDirect() ? 255 : (pkt->path_len & 63), 0, line, pkt, dmTag(from.id.pub_key)));
     if (push_on) {
@@ -2015,7 +2072,7 @@ public:
     uint32_t id = reuse;
     if (!id) {
       char line[200];
-      snprintf(line, sizeof(line), "%s: %s", sender_name, text);
+      snprintf(line, sizeof(line), ": %s", text);   // without our name, see onMessageRecv
       id = addMsg(now, 0, 1, line, NULL, tag);
       markMsg(id, 1, false, 0);
     }
@@ -2079,7 +2136,7 @@ public:
     int rc;
     if (req == 2) rc = sendLogin(c, rpt_arg, est);
     else if (req == 3) rc = sendRequest(c, (uint8_t)0x01, rpt_tag, est);   // REQ_TYPE_GET_STATUS
-    else if (req == 5) {   // REQ_TYPE_GET_NEIGHBOURS: version 0, up to 14, from offset, strongest first, 4 bytes of each key, 4 random bytes
+    else if (req == 5) {   // REQ_TYPE_GET_NEIGHBOURS: version 0, RPT_NB_PAGE per answer, from offset, strongest first, 4 bytes of each key, 4 random bytes
       uint8_t rq[11] = { 0x06, 0, RPT_NB_PAGE, (uint8_t)(rpt_nb_off & 255), (uint8_t)(rpt_nb_off >> 8), 2, 4, 0, 0, 0, 0 };
       getRNG()->random(rq + 7, 4);
       rc = sendRequest(c, rq, sizeof(rq), rpt_tag, est);
@@ -2308,7 +2365,17 @@ static volatile bool card_ready = false;     // card_hex holds a fresh one
 static char card_hex[520];
 
 // refuse the bigger answers when memory is nearly gone, instead of crashing
-static bool heapLow() { return ESP.getFreeHeap() < 30000; }
+static bool denyHeap(AsyncWebServerRequest* r) {
+  if (ESP.getFreeHeap() >= 30000) return false;
+  r->send(503, "text/plain", "geheugen bijna vol");
+  return true;
+}
+// an answer that the browser must never keep: an old one would show the wrong state, or a key
+static void sendFresh(AsyncWebServerRequest* r, const char* type, const String& body) {
+  AsyncWebServerResponse* resp = r->beginResponse(200, type, body);
+  resp->addHeader("Cache-Control", "no-store");
+  r->send(resp);
+}
 
 static String jsonEsc(const char* s) {
   String o;
@@ -2330,12 +2397,13 @@ static String hexStr(const uint8_t* p, int n) {
   return s;
 }
 
-// JSON list of the repeaters in a path, names resolved from heard adverts. Call with mtx held.
+// JSON list of the repeaters we hold of a path (see pathKeep), names resolved from heard adverts. Call with mtx held.
 static String pathJson(uint8_t plen, const uint8_t* path) {
   int hs = (plen >> 6) + 1;
-  int cnt = plen & 63;
-  if (hs > 4 || cnt * hs > MAX_PATH_SIZE) cnt = 0;
-  String j = "[";
+  int cnt = pathHeld(plen);
+  String j;
+  j.reserve(4 + cnt * 54);
+  j = "[";
   for (int i = 0; i < cnt; i++) {
     const uint8_t* h = path + i * hs;
     int matches = 0;
@@ -2390,6 +2458,20 @@ static bool denyCross(AsyncWebServerRequest* r) {
 // mc7580.fritz.box, is refused then; an IP address and mc7580.local always work)
 static bool denyRead(AsyncWebServerRequest* r) { return cross_read && denyCross(r); }
 
+static const char* wifiSec(wifi_auth_mode_t a) {
+  switch (a) {
+    case WIFI_AUTH_OPEN: return "open";
+    case WIFI_AUTH_WEP: return "WEP";
+    case WIFI_AUTH_WPA_PSK: return "WPA";
+    case WIFI_AUTH_WPA2_PSK: return "WPA2";
+    case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/WPA2";
+    case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/WPA3";
+    case WIFI_AUTH_WPA3_PSK: return "alleen WPA3";
+    case WIFI_AUTH_WPA2_ENTERPRISE: return "WPA2 zakelijk";
+    default: return "onbekend";
+  }
+}
+// also tells the log how the wanted network looks from here: that is where to start when connecting fails
 static void scanNetworks() {
   WiFi.mode(WIFI_STA);
   WiFi.disconnect(true);
@@ -2397,26 +2479,65 @@ static void scanNetworks() {
   int n = WiFi.scanNetworks();
   net_list = "[";
   int added = 0;
-  for (int i = 0; i < n && added < 15; i++) {
+  bool seen = false;
+  for (int i = 0; i < n; i++) {
     String s = WiFi.SSID(i);
+    if (prefs.ssid[0] && s == prefs.ssid) {
+      seen = true;
+      DLOG.printf("wifi: je netwerk is te horen: kanaal %d, %d dBm, beveiliging %s\n", (int)WiFi.channel(i), (int)WiFi.RSSI(i), wifiSec(WiFi.encryptionType(i)));
+    }
+    if (added >= 15) continue;
     if (s.length() == 0) continue;
     if (added++) net_list += ",";
     net_list += "\"" + jsonEsc(s.c_str()) + "\"";
   }
   net_list += "]";
   WiFi.scanDelete();
+  if (prefs.ssid[0] && !seen) DLOG.printf("wifi: je netwerk is niet te horen op 2,4 GHz (%d andere wel)\n", n < 0 ? 0 : n);
+  size_t pl = strlen(prefs.pass);
+  if (pl && (prefs.pass[0] == ' ' || prefs.pass[pl - 1] == ' ')) DLOG.println("wifi: let op, het wachtwoord begint of eindigt met een spatie");
+}
+
+// Some routers and this chip do not agree on WPA3, or on protected management frames (PMF). So there are three ways to connect:
+// 0 = the normal one (the chip picks the best security), 1 = WPA2 only (PMF off, and without PMF there is no WPA3), 2 = WPA2 only with less wifi power.
+static uint8_t wifi_way = 0;
+static volatile bool wifi_gone = false;   // the driver told that the attempt failed (or the connection broke)
+static uint32_t wifi_go_at = 0;           // when the last attempt started
+static const char* wifiWay() { return wifi_way == 0 ? "" : wifi_way == 1 ? " (alleen WPA2)" : " (alleen WPA2, minder zendvermogen)"; }
+
+// start one attempt the way wifi_way says; does not wait for the result
+static void wifiGo() {
+  wifi_gone = false;
+  wifi_go_at = millis();
+  WiFi.setAutoReconnect(wifi_way == 0);   // the driver's own reconnect writes the settings again and so forgets "WPA2 only": then fbTick() does it
+  if (wifi_way == 0) { WiFi.begin(prefs.ssid, prefs.pass); return; }
+  WiFi.begin(prefs.ssid, prefs.pass, 0, NULL, false);   // only write the settings
+  esp_wifi_disable_pmf_config(WIFI_IF_STA);             // has to come after the settings and before the start of the wifi
+  esp_wifi_stop();
+  esp_wifi_start();
+  WiFi.setSleep(false);
+  esp_wifi_set_max_tx_power(wifi_way == 2 ? 44 : 78);   // in 0.25 dBm: 11 dBm, or the normal 19.5
+  esp_wifi_connect();
+}
+
+static bool wifiWait(uint32_t ms) {
+  uint32_t t = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t < ms) {
+    if (wifi_way && wifi_gone && millis() - wifi_go_at > 5000) { wifi_gone = false; wifi_go_at = millis(); esp_wifi_connect(); }
+    delay(250);
+  }
+  return WiFi.status() == WL_CONNECTED;
 }
 
 static bool connectWifi() {
   if (!prefs.ssid[0]) return false;
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(host_name);
-  WiFi.setAutoReconnect(true);
   WiFi.setSleep(false);   // no wifi power saving: the radio listens all the time, so the web page answers at once instead of waiting for the router's next beacon (about +20 mA; this node runs on USB power)
-  WiFi.begin(prefs.ssid, prefs.pass);
-  uint32_t t = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t < 20000) delay(250);
-  return WiFi.status() == WL_CONNECTED;
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);   // several access points with one name (mesh, pods): look at all of them and take the strongest, not the first one heard
+  wifi_way = 0;
+  wifiGo();
+  return wifiWait(20000);
 }
 
 // Internet time. The system clock is also set at boot (a start date), by the phone and by a restored backup,
@@ -2476,6 +2597,7 @@ static void wifiWhyInit() {
              why == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || why == WIFI_REASON_HANDSHAKE_TIMEOUT) wifi_why = 2;
     else if (!wifi_why) wifi_why = 3;
     wifi_code = why;
+    wifi_gone = true;
     if (wifi_up) {   // only the moment it goes: the driver tries again every few seconds and says the same each time
       wifi_up = false;
       DLOG.printf("wifi: verbinding weg, %s (code %u)\n", wifiReason(why), why);
@@ -2488,10 +2610,39 @@ static void wifiWhyInit() {
   }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
 }
 
+// the normal way did not work: try the other two. Not when the network was not heard at all, that is not about security.
+static bool wifiOtherWays() {
+  if (!prefs.ssid[0] || !prefs.pass[0] || wifi_code == WIFI_REASON_NO_AP_FOUND) return false;
+  uint8_t code = wifi_code, why = wifi_why;   // what the normal way said is the best explanation, the others may give a misleading one
+#if defined(CONFIG_ESP32_WIFI_ENABLE_WPA3_SAE) || defined(CONFIG_ESP_WIFI_ENABLE_WPA3_SAE)
+  const char* w3 = "met WPA3";
+#else
+  const char* w3 = "zonder WPA3";
+#endif
+  DLOG.printf("wifi: gewoon verbinden lukt niet, %s (code %u, wifi-software %s, bewaard wachtwoord: %u tekens)\n", wifiReason(code), code, w3, (unsigned)strlen(prefs.pass));
+  for (uint8_t w = 1; w <= 2; w++) {
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false, false);
+    delay(200);
+    wifi_way = w;
+    DLOG.printf("wifi: nog een poging%s\n", wifiWay());
+    wifiGo();
+    if (wifiWait(15000)) return true;
+  }
+  wifi_way = 0;
+  esp_wifi_set_max_tx_power(78);
+  wifi_code = code;
+  wifi_why = why;
+  return false;
+}
+
 static void startWifi() {
   wifiWhyInit();
-  if (connectWifi()) {
-    DLOG.printf("wifi: verbonden, adres %s, signaal %d dBm\n", WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
+  if (connectWifi() || wifiOtherWays()) {
+    wifi_ap_record_t ap;   // what the access point offers; with "WPA2/WPA3" the chip chose one of the two
+    bool got = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+    DLOG.printf("wifi: verbonden%s, adres %s, signaal %d dBm, beveiliging %s, kanaal %d\n", wifiWay(), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI(),
+                got ? wifiSec(ap.authmode) : "onbekend", got ? ap.primary : 0);
     ntpStart();
     MDNS.begin(host_name);   // http://<host>.local
   } else {
@@ -2649,6 +2800,8 @@ static bool lock_on = false;
 static uint8_t lock_hash[32];
 static uint32_t unlock_until = 0;    // millis() until which the node is unlocked; 0 = not unlocked
 static uint32_t lock_cool = 0;       // no new password attempt before this moment
+// is that moment still to come? Only 3 s ahead counts: compared with the sign alone, an old value lies "in the future" again after 25 days
+static bool cooling(uint32_t until) { uint32_t d = until - millis(); return d && d <= 3000; }
 static void lockHash(const char* pw, uint8_t* out) {
   String s = String("dwst-lock:") + pw;
   mesh::Utils::sha256(out, 32, (const uint8_t*)s.c_str(), s.length());
@@ -2841,7 +2994,7 @@ static String unlockCmd(String a) {
   uint32_t now = millis();
   if (!a.length()) return "unlock <wachtwoord>\n";
   if (!lock_on) return "settings.lock staat uit\n";
-  if ((int32_t)(lock_cool - now) > 0) return "even wachten voor een nieuwe poging\n";
+  if (cooling(lock_cool)) return "even wachten voor een nieuwe poging\n";
   uint8_t h[32];
   lockHash(a.c_str(), h);
   if (memcmp(h, lock_hash, 32) == 0) {
@@ -2975,7 +3128,7 @@ static String rptCmd(String a) {
   if (req == 4 && !arg.length()) return "welke opdracht? bijvoorbeeld: rpt cmd 7f3a9c ver\n";
   if (req == 1) rpt_psz = (arg == "2") ? 1 : 0;   // default: 1-byte hash, "2" = 2 bytes
   memset(rpt_arg, 0, sizeof(rpt_arg));
-  if (req >= 2) strncpy(rpt_arg, arg.c_str(), sizeof(rpt_arg) - 1);
+  if (req == 2 || req == 4) strncpy(rpt_arg, arg.c_str(), sizeof(rpt_arg) - 1);   // only the password or the command: this is also the password when status or neighbours log in first, and there it has to stay blank
   xSemaphoreTake(mtx, portMAX_DELAY);
   rpt_out[0] = 0;
   xSemaphoreGive(mtx);
@@ -3145,7 +3298,7 @@ static String runCmd(String c) {
     oled_wake = true;
     o = "scherm gaat aan (" + oledSecsText() + ")\n";
   } else if (c == "uptime") {
-    unsigned u = millis() / 1000;
+    unsigned u = upSecs();
     snprintf(b, sizeof(b), "%ud %02uh %02um %02us\n", u / 86400, (u / 3600) % 24, (u / 60) % 60, u % 60);
     o = b;
   } else if (c == "heap") {
@@ -3227,7 +3380,7 @@ static void setupWeb() {
     if (denyCross(r)) return;
     if (!login_on) { r->send(200, "text/plain", "inloggen staat uit"); return; }
     uint32_t now = millis();
-    if ((int32_t)(login_cool - now) > 0) { r->send(429, "text/plain", "even wachten voor een nieuwe poging"); return; }
+    if (cooling(login_cool)) { r->send(429, "text/plain", "even wachten voor een nieuwe poging"); return; }
     uint8_t h[32];
     loginHash(param(r, "pw").c_str(), h);
     if (memcmp(h, login_hash, 32) != 0) { login_cool = now + 3000; r->send(403, "text/plain", "onjuist wachtwoord"); return; }
@@ -3249,6 +3402,7 @@ static void setupWeb() {
   server.on("/api/loginset", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (denyCross(r)) return;
     if (denyAuth(r)) return;
+    if (denyLocked(r)) return;   // a setting like the others: else anybody on the wifi could lock the owner out of a locked node
     if (param(r, "on") != "1") {
       setLogin(false, "");
       r->send(200, "text/plain", "inlogwachtwoord staat uit");
@@ -3271,7 +3425,7 @@ static void setupWeb() {
 
   server.on("/api/log", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (denyAuth(r)) return;
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    if (denyHeap(r)) return;
     uint32_t after = r->hasParam("after") ? (uint32_t)strtoul(r->getParam("after")->value().c_str(), NULL, 10) : 0;
     const uint32_t MAXN = 3072;
     char* tmp = (char*)malloc(MAXN + 1);
@@ -3299,7 +3453,7 @@ static void setupWeb() {
   // the RX log: packets received after number `after`, oldest first (at most the last RX_N)
   server.on("/api/rx", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (denyAuth(r)) return;
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    if (denyHeap(r)) return;
     uint32_t after = r->hasParam("after") ? strtoul(r->getParam("after")->value().c_str(), NULL, 10) : 0;
     AsyncResponseStream* out = r->beginResponseStream("application/json");
     xSemaphoreTake(mtx, portMAX_DELAY);
@@ -3327,7 +3481,7 @@ static void setupWeb() {
   // raw received packets for the JSON export of the RX log (see rxRawAdd); at most 20 per answer, "more":1 = ask again
   server.on("/api/rxraw", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (denyAuth(r)) return;
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    if (denyHeap(r)) return;
     uint32_t after = r->hasParam("after") ? strtoul(r->getParam("after")->value().c_str(), NULL, 10) : 0;
     AsyncResponseStream* out = r->beginResponseStream("application/json");
     xSemaphoreTake(mtx, portMAX_DELAY);
@@ -3361,7 +3515,7 @@ static void setupWeb() {
   server.on("/api/hops", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (denyAuth(r)) return;
     if (denyRead(r)) return;
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    if (denyHeap(r)) return;
     AsyncResponseStream* out = r->beginResponseStream("application/json");
     xSemaphoreTake(mtx, portMAX_DELAY);
     out->printf("{\"d\":%u,\"h\":[", (unsigned)hs_direct);
@@ -3401,9 +3555,7 @@ static void setupWeb() {
     if (!r->hasParam("c", true)) { r->send(400, "text/plain", "geen opdracht\n"); return; }
     String c = r->getParam("c", true)->value();
     if (c.length() > 80) { r->send(400, "text/plain", "te lang\n"); return; }
-    AsyncWebServerResponse* resp = r->beginResponse(200, "text/plain; charset=utf-8", runCmd(c));
-    resp->addHeader("Cache-Control", "no-store");
-    r->send(resp);
+    sendFresh(r, "text/plain; charset=utf-8", runCmd(c));
   });
 
   // repeater management for the page: POST asks (op = ping | login | status | cmd, k = key, a = password or command),
@@ -3473,9 +3625,7 @@ static void setupWeb() {
       pos = e + 1;
     }
     j += "]";
-    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", j);
-    resp->addHeader("Cache-Control", "no-store");
-    r->send(resp);
+    sendFresh(r, "application/json", j);
   });
 
   server.on("/api/rpt", HTTP_GET, [](AsyncWebServerRequest* r) {
@@ -3520,9 +3670,7 @@ static void setupWeb() {
     }
     if (n > (int)sizeof(b) - 1) n = (int)sizeof(b) - 1;
     snprintf(b + n, sizeof(b) - n, "}");
-    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", b);
-    resp->addHeader("Cache-Control", "no-store");
-    r->send(resp);
+    sendFresh(r, "application/json", b);
   });
 
   server.on("/api/state", HTTP_GET, [](AsyncWebServerRequest* r) {
@@ -3558,7 +3706,7 @@ static void setupWeb() {
     if (board.femLnaControllable()) j += "\"fe\":" + String(fem_rx ? "true" : "false") + ",";   // only present when the board can switch its receive amplifier
 #endif
     j += "\"ar\":" + String(retry_prefs.on ? "true" : "false") + ",\"lk\":" + String(isLocked() ? "true" : "false") + ",";
-    j += "\"up\":" + String((unsigned)(millis() / 1000)) + ",";
+    j += "\"up\":" + String((unsigned)upSecs()) + ",";
     j += "\"gv\":\"" FIRMWARE_VER_TEXT "\",";
     j += "\"hw\":\"" + String(board.getManufacturerName()) + "\"" + (HW_TESTED ? "" : ",\"hwt\":0") + ",";   // which board this is; hwt:0 = not tested on this board
     j += "\"gc\":\"" GIT_COMMIT "\",\"gb\":" + String((unsigned long)BUILD_EPOCH) + ",";
@@ -3578,7 +3726,7 @@ static void setupWeb() {
     if (denyAuth(r)) return;
     if (denyRead(r)) return;
     last_web = millis();
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    if (denyHeap(r)) return;
     uint32_t after = 0;
     if (r->hasParam("after")) after = strtoul(r->getParam("after")->value().c_str(), NULL, 10);
     static uint8_t ord[MAX_MSGS];   // slots of one channel, oldest first (the web task is a single task)
@@ -3621,7 +3769,8 @@ static void setupWeb() {
     uint32_t last = cnt ? msgs[ord[start + cnt - 1]].id : after;
     out->printf("{\"last\":%u,\"more\":%u,\"msgs\":[", (unsigned)last, more ? 1 : 0);
     for (int k = 0; k < cnt; k++) {
-      const ChatMsg& m = msgs[ord[start + k]];
+      ChatMsg& m = msgs[ord[start + k]];
+      m.got = 1;
       if (k) out->print(",");
       out->printf("{\"i\":%u,\"t\":%u,\"h\":%u,\"k\":%u,\"s\":%u,\"n\":%u,\"r\":%u,\"f\":%u,\"x\":\"", (unsigned)m.id, (unsigned)m.ts, m.hops, m.kind, m.state, m.echo, m.retries, m.fail);
       out->print(jsonEsc(m.text));
@@ -3647,7 +3796,7 @@ static void setupWeb() {
     if (denyAuth(r)) return;
     if (denyRead(r)) return;
     uint32_t id = r->hasParam("i") ? strtoul(r->getParam("i")->value().c_str(), NULL, 10) : 0;
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    if (denyHeap(r)) return;
     String j;
     xSemaphoreTake(mtx, portMAX_DELAY);
     const ChatMsg* pm = slotOf(id);
@@ -3657,7 +3806,15 @@ static void setupWeb() {
       return;
     }
     const ChatMsg& m = *pm;
-    j.reserve(1200);
+    const Copies* cp = NULL;   // own message: the repeated copies we heard back; received message: every copy that reached us
+    if (m.kind == 1) {
+      for (int i = 0; i < ECHO_N; i++) if (echoes[i].id == id) { cp = &echoes[i].c; break; }
+    } else if (m.kind == 0) {
+      for (int i = 0; i < RXC_N; i++) if (rxc[i].id == id && rxc[i].c.n) { cp = &rxc[i].c; break; }
+    }
+    int hops = pathHeld(m.plen);
+    for (int k = 0; cp && k < cp->n; k++) hops += k < CP_PATH ? pathHeld(cp->e[k].plen) + 1 : 2;
+    j.reserve(600 + hops * 54);   // one piece of memory: ten routes with names are about 5 kB, and a string that grows bit by bit leaves holes
     j += "{\"i\":" + String(m.id) + ",\"t\":" + String(m.ts) + ",\"k\":" + String(m.kind);
     j += ",\"s\":" + String(m.state) + ",\"n\":" + String(m.echo) + ",\"h\":" + String(m.hops);
     j += ",\"r\":" + String(m.retries) + ",\"f\":" + String(m.fail);
@@ -3669,19 +3826,14 @@ static void setupWeb() {
     j += ",\"x\":\"" + jsonEsc(m.text) + "\"";
     j += ",\"p\":" + pathJson(m.plen, m.path);
     j += ",\"e\":[";
-    {
-      const EchoRec* cp = NULL;   // own message: the repeated copies we heard back; received message: every copy that reached us
-      uint8_t cn = 0;
-      if (m.kind == 1) {
-        for (int i = 0; i < 8; i++) if (echoes[i].id == id) { cp = echoes[i].e; cn = echoes[i].n; break; }
-      } else if (m.kind == 0) {
-        for (int i = 0; i < RXC_N; i++) if (rxc[i].id == id && rxc[i].n) { cp = rxc[i].e; cn = rxc[i].n; break; }
-      }
-      for (int k = 0; k < cn; k++) {
-        const EchoRec& e = cp[k];
-        if (k) j += ",";
-        j += "{\"h\":" + String(e.plen & 63) + ",\"snr\":" + String(e.snr / 4.0f, 1) + ",\"p\":" + pathJson(e.plen, e.path) + "}";
-      }
+    for (int k = 0; cp && k < cp->n; k++) {   // h = the real number of hops, l = only the last repeater is known
+      bool lst = k >= CP_PATH;
+      uint8_t pl = lst ? cp->x[k - CP_PATH].plen : cp->e[k].plen;
+      int8_t snr = lst ? cp->x[k - CP_PATH].snr : cp->e[k].snr;
+      if (k) j += ",";
+      j += "{\"h\":" + String(pl & 63) + ",\"snr\":" + String(snr / 4.0f, 1);
+      if (lst) j += ",\"l\":1,\"p\":" + pathJson(pathHeld(pl) ? (pl & 0xC0) | 1 : 0, cp->x[k - CP_PATH].h) + "}";
+      else j += ",\"p\":" + pathJson(pl, cp->e[k].path) + "}";
     }
     j += "]}";
     xSemaphoreGive(mtx);
@@ -3692,9 +3844,7 @@ static void setupWeb() {
   server.on("/api/id/pub", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (denyAuth(r)) return;
     String j = "{\"pub\":\"" + hexStr(the_mesh.myPubKey(), 32) + "\"}";
-    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", j);
-    resp->addHeader("Cache-Control", "no-store");
-    r->send(resp);
+    sendFresh(r, "application/json", j);
   });
   // identity: show the keys, or replace the identity with a backup (private key, 128 hex characters)
   server.on("/api/id/export", HTTP_POST, [](AsyncWebServerRequest* r) {
@@ -3705,9 +3855,7 @@ static void setupWeb() {
     the_mesh.exportPrv(prv);
     String j = "{\"pub\":\"" + hexStr(the_mesh.myPubKey(), 32) + "\",\"prv\":\"" + hexStr(prv, 64) + "\"}";
     memset(prv, 0, sizeof(prv));
-    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", j);
-    resp->addHeader("Cache-Control", "no-store");
-    r->send(resp);
+    sendFresh(r, "application/json", j);
   });
   server.on("/api/id/import", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (denyAuth(r)) return;
@@ -3830,15 +3978,13 @@ static void setupWeb() {
     int i = keyFind(nm);
     if (i >= 0) out = hexStr(key_val[i], 16);
     xSemaphoreGive(mtx);
-    AsyncWebServerResponse* resp = r->beginResponse(200, "text/plain", out);
-    resp->addHeader("Cache-Control", "no-store");
-    r->send(resp);
+    sendFresh(r, "text/plain", out);
   });
 
   // channels / regions recognised on the radio (counts since the names were added to the watch list)
   server.on("/api/seen", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (denyAuth(r)) return;
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    if (denyHeap(r)) return;
     String j;
     j.reserve(1500);
     j = "{\"ch\":[";
@@ -3855,6 +4001,8 @@ static void setupWeb() {
         j += "{\"n\":\"" + jsonEsc(arr[i].name) + "\",\"c\":" + String(arr[i].count);
         j += ",\"a\":" + String(arr[i].count ? (long)((now - arr[i].last) / 1000) : -1L);
         if (arr[i].at) j += ",\"m\":" + String(arr[i].at);
+        int k = pass == 0 ? clsAt(((uint16_t)arr[i].key[0] << 8) | arr[i].key[1]) : -1;   // the same tag as tagOf(name)
+        if (k >= 0 && cls_gone[k]) j += ",\"g\":" + String(cls_gone[k]);
         j += "}";
       }
     }
@@ -3923,9 +4071,7 @@ static void setupWeb() {
       }
       f.close();
     }
-    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", j + "}}");
-    resp->addHeader("Cache-Control", "no-store");   // an old answer must never be shown
-    r->send(resp);
+    sendFresh(r, "application/json", j + "}}");
   });
   server.on("/api/push", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (denyAuth(r)) return;
@@ -3967,7 +4113,7 @@ static void setupWeb() {
     if (denyAuth(r)) return;
     if (denyRead(r)) return;
     last_web = millis();
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
+    if (denyHeap(r)) return;
     AsyncResponseStream* out = r->beginResponseStream("application/json");
     xSemaphoreTake(mtx, portMAX_DELAY);
     out->printf("{\"all\":%u,\"chat\":%u,\"rep\":%u,\"a\":[", (unsigned)adv_all, (unsigned)adv_chat, (unsigned)adv_rep);   // counts since boot: all, people, repeaters
@@ -3994,8 +4140,10 @@ static void setupWeb() {
     if (denyAuth(r)) return;
     if (denyRead(r)) return;
     last_web = millis();
-    if (heapLow()) { r->send(503, "text/plain", "geheugen bijna vol"); return; }
-    String j = "{\"max\":" + String(CONV_MAX) + ",\"c\":[";
+    if (denyHeap(r)) return;
+    String j;
+    j.reserve(2400);   // one piece of memory instead of a string that grows
+    j = "{\"max\":" + String(CONV_MAX) + ",\"c\":[";
     xSemaphoreTake(mtx, portMAX_DELAY);
     bool comma = false;
     for (int i = 0; i < CONV_MAX; i++) {
@@ -4081,7 +4229,7 @@ static void setupWeb() {
         if (!convs[i].used) continue;
         used++;
         if (hk && convs[i].has_key && memcmp(convs[i].key, key, 32) == 0) dup = true;
-        if (!hk && !convs[i].has_key && strcasecmp(convs[i].name, nm.c_str()) == 0) dup = true;
+        if (!convs[i].has_key && strcasecmp(convs[i].name, nm.c_str()) == 0) dup = true;   // with a key: the waiting entry gets it, no new place needed
       }
       xSemaphoreGive(mtx);
       if (!dup && used >= CONV_MAX) { r->send(409, "text/plain", "maximaal 6 gesprekken"); return; }
@@ -4351,7 +4499,7 @@ static void setupWeb() {
 
 /* ------------------------------ ARDUINO ------------------------------ */
 
-void halt() { while (1) delay(1000); }
+void halt() { delay(30000); selfRestart(1); }   // the radio did not start: try again, do not wait for somebody to pull the plug
 
 /* ---- CPU load, both cores: how much of the time the idle task does NOT run ----
    An idle hook counts how often the idle task runs. A hook that asks to keep spinning gives a count that is
@@ -4472,7 +4620,7 @@ static void fbStop(bool connected) {
   fb_lost = 0;
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(wifi_way == 0);
   WiFi.setSleep(false);
   if (connected) {
     ntpStart();
@@ -4480,8 +4628,14 @@ static void fbStop(bool connected) {
     MDNS.begin(host_name);
     DLOG.println("wifi: terug, noodnetwerk uit");
   } else {
-    WiFi.begin(prefs.ssid, prefs.pass);   // no open network any more (login password off): try the saved wifi again
+    wifiGo();   // no open network any more (login password off): try the saved wifi again
   }
+}
+
+static void wifiAgain() {
+  DLOG.println("wifi: opnieuw verbinden");
+  WiFi.disconnect(false, false);
+  wifiGo();
 }
 
 static void fbTick() {
@@ -4495,10 +4649,15 @@ static void fbTick() {
     if (fb_ap) fbStop(true);
     return;
   }
+  if (wifi_way && !fb_ap && now - wifi_go_at > 20000) wifiGo();   // ways 1 and 2 have no reconnect of the driver itself
   if (!login_on) {                       // no password: no open network
-    if (fb_ap) fbStop(false);
+    if (fb_ap) { fbStop(false); return; }
+    // the driver tries again by itself, but gives up after some reasons: start it again every 5 minutes
+    if (!fb_lost) fb_lost = now ? now : 1;
+    else if (!wifi_way && now - fb_lost > 300000UL) { fb_lost = now ? now : 1; wifiAgain(); }
     return;
   }
+  bool idle = WiFi.softAPgetStationNum() == 0 || now - last_web > 600000UL;   // a phone that only hangs on the open network and does not use the page must not keep us here
   if (!fb_ap) {
     if (!fb_lost) fb_lost = now ? now : 1;
     else if (now - fb_lost > 60000) fbStart();
@@ -4511,15 +4670,21 @@ static void fbTick() {
     bool found = false;
     for (int i = 0; i < n; i++) if (WiFi.SSID(i) == prefs.ssid) { found = true; break; }
     WiFi.scanDelete();
-    if (found && WiFi.softAPgetStationNum() == 0) {
+    if (found && idle) {
       DLOG.println("wifi: je netwerk is er weer, verbinden");
-      WiFi.begin(prefs.ssid, prefs.pass);
+      if (!wifi_was && fb_try) {         // seen before and never connected since the start: try the next way
+        wifi_way = (wifi_way + 1) % 3;
+        if (wifi_way) DLOG.printf("wifi: nog een poging%s\n", wifiWay());
+        else esp_wifi_set_max_tx_power(78);
+      }
+      wifiGo();
+      WiFi.setAutoReconnect(false);      // while the emergency network is on we decide when to try
       fb_try = now ? now : 1;
     }
     return;
   }
   if (fb_try && now - fb_try < 25000) return;   // still trying to connect
-  if (now - fb_scan > 120000 && WiFi.softAPgetStationNum() == 0) {
+  if (now - fb_scan > 120000 && idle) {
     fb_scan = now;
     WiFi.scanNetworks(true);
     fb_scanning = true;
@@ -4541,6 +4706,9 @@ void setup() {
     if ((rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) && crumb_magic == 0xC0FFEE42)
       DLOG.printf("laatste repeaterstap voor de crash: %u (1 start, 2 contact wisselen, 3 versturen, 4 wachten, 5 antwoord verwerken)\n", (unsigned)crumb_step);
     crumb_magic = 0;
+    if (rr == ESP_RST_SW && self_magic == 0x5E1F0042)
+      DLOG.printf("de node herstartte zelf: %s\n", self_why == 1 ? "de radio startte niet" : self_why == 2 ? "de radio luisterde niet meer" : self_why == 3 ? "een dag lang niets gehoord" : "te weinig geheugen");
+    self_magic = 0;
     lreset_open = rr == ESP_RST_POWERON || rr == ESP_RST_EXT;   // the power was off, or somebody pressed the reset button: that person is at the node
   }
   mtx = xSemaphoreCreateMutex();
@@ -4592,12 +4760,40 @@ void setup() {
   oled_until = millis() + oled_secs * 1000UL;   // count from here: a slow wifi start must not use up the time the address is shown
   oledDraw();
   setupWeb();
+  esp_task_wdt_init(30, true);   // loop() hangs for 30 s: restart by itself. From here on, the start itself may take longer
+  esp_task_wdt_add(NULL);
   DLOG.printf("klaar, groep %s, regio %s\n", prefs.channel, groupScope(prefs.channel).length() ? groupScope(prefs.channel).c_str() : "geen");
 }
 
+// Once a minute: things that go wrong only after weeks, or that nobody is there to repair
+static void careTick() {
+  static uint32_t last = 0, rx_ok = 0;
+  uint32_t now = millis();
+  if (!rx_ok || radio_driver.isInRecvMode()) rx_ok = now;
+  else if (now - rx_ok > 120000UL) selfRestart(2);   // sending takes seconds: two minutes without listening means the radio is stuck
+  uint32_t u = unlock_until;   // forget the end of an unlock that is over: after 25 days it would count as "in the future" again
+  if (u && (int32_t)(u - now) <= 0 && unlock_until == u) unlock_until = 0;
+  if (now - last < 60000UL) return;
+  last = now;
+  if (lora_rx_ms && now - lora_rx_ms > 86400000UL) selfRestart(3);   // heard packets before, and then nothing for a day: the radio chip may have lost its settings
+  static uint8_t low = 0;
+  if (ESP.getFreeHeap() < 20000 || ESP.getMaxAllocHeap() < 6000) { if (++low >= 15) selfRestart(4); }   // 15 minutes in a row: the page does not work any more
+  else low = 0;
+  const uint32_t old = 40UL * 86400000UL;   // an age can be 49 days at most, then it starts again at 0: stop at 40
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  for (int i = 0; i < HEARD_MAX; i++) if (now - heard[i].at > old) heard[i].at = now - old;
+  for (int i = 0; i < WATCH_MAX; i++) {
+    if (now - wch[i].last > old) wch[i].last = now - old;
+    if (now - wrg[i].last > old) wrg[i].last = now - old;
+  }
+  xSemaphoreGive(mtx);
+}
+
 void loop() {
+  esp_task_wdt_reset();
   if (lreset_open && millis() > 300000UL) lreset_open = false;
   the_mesh.loop();
+  careTick();
   fbTick();
   rtc_clock.tick();
   cpuTick();
@@ -4698,8 +4894,8 @@ void loop() {
         if (!convs[i].used) { if (free_slot < 0) free_slot = i; continue; }
         if (pc_has_key ? (convs[i].has_key && memcmp(convs[i].key, pc_key, 32) == 0)
                        : (!convs[i].has_key && strcasecmp(convs[i].name, pc_name) == 0)) { slot = i; break; }
-        // a key for a person who was waiting under that name: the waiting entry becomes the real one
-        if (pc_has_key && !convs[i].has_key && strcasecmp(convs[i].name, pc_name) == 0) { slot = i; break; }
+        // a key for a person who was waiting under that name: the waiting entry becomes the real one, unless this key is already in the list
+        if (slot < 0 && pc_has_key && !convs[i].has_key && strcasecmp(convs[i].name, pc_name) == 0) slot = i;
       }
       if (slot < 0) slot = free_slot;
       if (slot >= 0) {
@@ -4792,7 +4988,9 @@ void loop() {
     pending_store = false;
     xSemaphoreGive(mtx);
     if (v != store_csv) {
+      xSemaphoreTake(mtx, portMAX_DELAY);   // the web task reads this list
       parseStore(v);
+      xSemaphoreGive(mtx);
       saveStore();
       the_mesh.refreshChannels();
     }
@@ -4841,8 +5039,12 @@ void loop() {
 
   // clock: only a real answer from an NTP server counts (see ntpStart), never "the clock looks filled in"
   static uint8_t ntp_n = 0;     // attempts that got no answer
+  static uint32_t ntp_last = 0; // the last answer; after the first one SNTP asks again every hour by itself
+  static uint8_t ntp_quiet = 0;
   if (ntp_got) {
     ntp_got = false;
+    ntp_last = millis();
+    ntp_quiet = 0;
     uint32_t t = (uint32_t)time(nullptr);
     if (t > 1700000000UL && t < 4000000000UL && t + 86400UL > (uint32_t)BUILD_EPOCH) {   // a router that has no time itself could hand out nonsense: never before this firmware was built
       rtc_clock.setCurrentTime(t);
@@ -4858,6 +5060,15 @@ void loop() {
       if (ntp_n == 4) xTaskCreate(ntpWhy, "ntpwhy", 4096, NULL, 1, NULL);   // everybody was asked once
       ntp_try++;
       ntpStart();
+    }
+  } else if (ntp_ok && millis() - ntp_last > 4 * 3600000UL) {   // four hours without an answer: another server, and the next time also a new wifi connection (it can look connected and be dead)
+    ntp_last = millis();
+    if (WiFi.status() == WL_CONNECTED) {
+      DLOG.println("NTP: vier uur geen antwoord, andere server");
+      ntp_try++;
+      ntpStart();
+      if (ntp_quiet < 250) ntp_quiet++;
+      if (ntp_quiet >= 2 && millis() - last_web > 600000UL) wifiAgain();   // not while somebody uses the page: then the wifi works
     }
   }
 }

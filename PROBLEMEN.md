@@ -6,6 +6,7 @@ Werkt er iets niet? De meeste problemen los je met deze pagina zelf op. Zoek hie
 
 - [Eerst dit proberen](#eerst-dit-proberen)
 - [Ik kom niet op de pagina](#ik-kom-niet-op-de-pagina)
+- [Als app op je startscherm](#als-app-op-je-startscherm)
 - [Wifi](#wifi)
 - [De klok: een rood kruisje](#de-klok-een-rood-kruisje)
 - [Berichten](#berichten)
@@ -34,6 +35,22 @@ Werkt er iets niet? De meeste problemen los je met deze pagina zelf op. Zoek hie
 | Je ziet het netwerk `MC7580` | het noodnetwerk: je wifi viel weg terwijl de node aan stond | wacht tot je wifi terug is, of verbind ermee en open <http://192.168.4.1> |
 | *inloggen nodig* of een wachtwoordscherm | het inlogwachtwoord staat aan | log in. Kwijt? Zie [Inloggen](TECHNISCH.md#inloggen) |
 
+## Als app op je startscherm
+
+**iPhone:** in Safari **Deel → Zet op beginscherm**. Dit opent als app, je hoeft niets in te stellen.
+
+**Android:** de browser maakt meestal alleen een snelkoppeling die in een tabblad met adresbalk opent. Dat komt doordat de node met gewoon `http` werkt en niet met `https`. Schermvullend lukt wel met de gratis, open-source app [Native Alpha](https://github.com/cylonid/NativeAlphaForAndroid) (Android 9 of nieuwer, ook in Google Play):
+
+1. Installeer Native Alpha en open de app.
+2. Tik rechtsonder op **+**.
+3. Vul onder *Add Web App* het adres van je node in: `http://mc7580.local`. Heb je zelf een hostnaam gekozen, gebruik dan die.
+4. Druk op Enter. Je ziet het icoon van MC7580. Tik op **OK**.
+5. Open de app via het nieuwe icoon. De eerste keer komt de melding *No HTTPS encryption*. Kies **Allow HTTP within this Web App**.
+
+De melding klopt: het verkeer tussen je telefoon en de node is niet extra versleuteld. Gebruik dit dus op je eigen wifi. Werkt `mc7580.local` niet op jouw telefoon, vul dan het IP-adres van de node in en zet dat vast in je router.
+
+Native Alpha is een app van iemand anders, niet van MC7580.
+
 ## Wifi
 
 ### Wat de node aankan
@@ -49,24 +66,26 @@ In de Heltec zit een ESP32-S3. Die chip is op wifi kieskeuriger dan je telefoon:
 Je telefoon laat vaak maar één netwerknaam zien, terwijl de router die op 2,4 én 5 GHz uitzendt. Dat is prima, zolang 2,4 GHz maar aan staat.
 
 ### Hij verbindt niet
-Lukt het verbinden niet binnen 20 seconden, dan start de node zijn eigen netwerk `MC7580-Setup`. Verbind daarmee en open <http://192.168.4.1>. Sinds versie 4.3 staat bij Instellingen → Wifi waarom het niet lukte:
+De node probeert eerst 20 seconden gewoon te verbinden. Ziet hij je netwerk wel maar lukt het niet, dan probeert hij het nog twee keer: met alleen WPA2, en daarna met alleen WPA2 en minder zendvermogen. Lukt niets, dan start hij na ongeveer een minuut zijn eigen netwerk `MC7580-Setup`. Verbind daarmee en open <http://192.168.4.1>. Sinds versie 4.3 staat bij Instellingen → Wifi waarom het niet lukte:
 
 | Melding | Betekenis | Oplossing |
 |---|---|---|
 | *Netwerk '…' niet gevonden* | de node ziet je netwerk niet | controleer de naam (hoofdletters tellen), zet de node dichter bij de router en kijk of 2,4 GHz aan staat |
-| *Verbinden met '…' is niet gelukt. Waarschijnlijk klopt het wachtwoord niet* | de router weigert de node | typ het wachtwoord opnieuw en lees mee met het oogje |
+| *Verbinden met '…' is niet gelukt. Waarschijnlijk klopt het wachtwoord niet* | de router weigert de node | typ het wachtwoord opnieuw en lees mee met het oogje (let op 0 en O, l en I). Een extra netwerk op je router heeft vaak een eigen wachtwoord |
 | *Verbinden met '…' is niet gelukt. Controleer het wachtwoord en kijk of je router werkt* | een andere reden | herstart de router. Helpt dat niet, kijk dan naar de instellingen hieronder |
 
 ### Instellingen in je router
 Lukt het nog steeds niet, loop dan deze punten na. Ze heten per router net iets anders.
 
 1. **2,4 GHz staat aan**, met 802.11 b/g/n (soms "compatibel" genoemd) en niet "alleen ax" of "alleen wifi 6".
-2. **De beveiliging staat op WPA2**, of op WPA2/WPA3 gemengd.
+2. **De beveiliging staat op WPA2**, of op WPA2/WPA3 gemengd. Heeft je router ook een instelling *PMF* (beveiligde management frames, 802.11w), zet die dan op *uit* of *optioneel*, niet op *verplicht*.
 3. **Het netwerk is zichtbaar.** Met een verborgen naam kan de node je wifi na een storing niet zelf terugvinden.
 4. **Er staat geen filter op nieuwe apparaten** (MAC-filter, toegangscontrole).
 5. **Het kanaal is 1, 6 of 11** als de node het netwerk niet ziet.
 
 Wil je de instellingen van je gewone wifi niet aanpassen? Veel routers kunnen een **extra netwerk** maken, alleen voor 2,4 GHz met WPA2. Zet dan wel uit dat apparaten van elkaar gescheiden worden, anders kan je telefoon er niet bij.
+
+Bij de KPN Box 12 vind je dit onder *Wifinetwerk → Extra wifinetwerk*. Zet *Extra wifinetwerk 2,4 GHz* aan en kies bij *Beveiliging* voor WPA2-Personal.
 
 ### Wifi valt weg of is traag
 - Het wifi-icoontje bovenin laat zien hoe goed de node je router hoort. Eén of twee streepjes is weinig: zet de node dan anders neer. Een halve meter kan al schelen.
@@ -97,7 +116,7 @@ Een groen vinkje ✓ achter de tijd betekent dat de node de juiste tijd van een 
 
 | Wat je ziet | Wat het betekent | Wat je doet |
 |---|---|---|
-| *Geen antwoord van de repeater* | te ver weg, uit, of het wachtwoord klopt niet: een repeater zegt niet dat een wachtwoord fout is, hij zwijgt | probeer eerst *Ping* bij Contactinfo. Antwoordt hij daarop, controleer dan het wachtwoord en de [klok](#de-klok-een-rood-kruisje) |
+| *Geen antwoord van de repeater* | te ver weg, uit, of het wachtwoord klopt niet: een repeater zegt niet dat een wachtwoord fout is, hij zwijgt | probeer eerst *Ping* op het scherm van de repeater. Antwoordt hij daarop, controleer dan het wachtwoord en de [klok](#de-klok-een-rood-kruisje) |
 | *uitgelogd* in het rood | de node is de sessie kwijt, meestal na een herstart | is het wachtwoord bewaard, dan logt hij bij de volgende vraag zelf weer in. Anders: tik op *Beheerder* |
 | *Ingelogd, maar niet als beheerder* | je gebruikte het gastwachtwoord | log in met het beheerderswachtwoord |
 | *Geen bevestiging ontvangen* | de opdracht is verstuurd, maar het antwoord kwam niet terug | lees de instelling opnieuw uit voordat je hem nog eens verstuurt |
@@ -125,7 +144,7 @@ Heb je een **eigen ntfy-server** en een iPhone? Komen de meldingen pas als je de
 |---|---|
 | *Dit is het bestand voor de eerste keer flashen* | kies het bestand met `upgrade` in de naam |
 | *Dit bestand is voor de Heltec V4, maar deze node is een Heltec V3* (of andersom) | kies het bestand voor jouw bord |
-| *De node reageert niet meer* tijdens een update | wacht twee minuten en open de pagina opnieuw. Blijft hij weg, haal dan de stroom er even af. Start hij daarna nog niet, flash hem dan via USB met het `merged`-bestand |
+| *De node reageert niet meer* tijdens een update | wacht twee minuten en open de pagina opnieuw. Blijft hij weg, haal dan de stroom er even af. Start hij daarna nog niet, flash hem dan via USB met het `merged`-bestand ([zo doe je dat](README.md#flashen)). Dat wist ook je sleutel en instellingen |
 | De pagina is na een update nog de oude | sluit de pagina helemaal en open hem opnieuw |
 | De node start steeds opnieuw | kijk in het log naar de regel [`herstart door`](#opstarten) |
 
@@ -143,7 +162,7 @@ Handig om te weten:
 ```
 [0s] start MC7580 v4.4 69863f1                            versie en bouwnummer
 [0s] herstart door: stroom aan (code 1)                   waarom hij opnieuw begon
-[3s] wifi: verbonden, adres 192.168.1.20, signaal -55 dBm
+[3s] wifi: verbonden, adres 192.168.1.20, signaal -55 dBm, beveiliging WPA2, kanaal 6
 [3s] web: pagina is bereikbaar
 [4s] klaar, groep #gelderland, regio nl-ge
 [9s] NTP: tijd gezet via internet (ntppool1.time.nl)
@@ -159,6 +178,7 @@ De tijd vooraan laten we hier weg. ✅ is gewone informatie, ⚠️ is iets om n
 | `start MC7580 v… …` | ✅ | de versie en het bouwnummer |
 | `herstart door: stroom aan` | ✅ | de stroom ging eraan |
 | `herstart door: software-herstart` | ✅ | de node startte zelf opnieuw: na opslaan, na een update, of om je wifi nog eens te proberen |
+| `de node herstartte zelf: …` | ⚠️ | de node merkte zelf dat er iets vastzat (radio, geheugen of een dag niets gehoord) en begon opnieuw. Komt het vaker voor, [meld het dan](#kom-je-er-niet-uit) |
 | `herstart door: reset-knop` | ✅ | iemand drukte op de knop |
 | `herstart door: spanning te laag (brownout)` | ❌ | te weinig stroom. Neem een andere USB-kabel (kort) en een andere adapter, en gebruik geen poort van een toetsenbord of hub |
 | `herstart door: CRASH (…)` | ❌ | een fout in de firmware. Eén keer is geen ramp. Gebeurt het vaker, [meld het dan](#kom-je-er-niet-uit) met het log erbij |
@@ -170,12 +190,19 @@ De tijd vooraan laten we hier weg. ✅ is gewone informatie, ⚠️ is iets om n
 ### Wifi
 | Regel | | Betekenis en oplossing |
 |---|---|---|
-| `wifi: verbonden, adres …, signaal … dBm` | ✅ | verbonden; dit is het adres van de node. Een signaal tot -67 is goed, onder -75 is zwak |
+| `wifi: verbonden, adres …, signaal … dBm, beveiliging …, kanaal …` | ✅ | verbonden; dit is het adres van de node. Een signaal tot -67 is goed, onder -75 is zwak. De beveiliging is wat je router aanbiedt: bij `WPA2/WPA3` kiest de node een van de twee |
 | `wifi: nog niet ingesteld` | ✅ | er is nog geen wifi gekozen. Normaal bij de eerste start |
-| `wifi: verbinden lukt niet, …` | ❌ | binnen 20 seconden geen verbinding. De reden staat erachter, zie de tabel hieronder |
+| `wifi: gewoon verbinden lukt niet, …` | ⚠️ | de eerste poging mislukte. De node probeert het zelf nog op andere manieren. Achteraan staat hoeveel tekens het bewaarde wachtwoord heeft (nooit het wachtwoord zelf): klopt dat aantal niet, typ het dan opnieuw |
+| `wifi: nog een poging (alleen WPA2)` | ⚠️ | staat er daarna `verbonden (alleen WPA2)`, dan gaat het verder goed. Je router en de node waren het niet eens over WPA3 of PMF |
+| `wifi: nog een poging (alleen WPA2, minder zendvermogen)` | ⚠️ | lukt het hiermee, probeer dan ook eens een andere USB-kabel of adapter |
+| `wifi: verbinden lukt niet, …` | ❌ | geen enkele poging lukte. De reden staat erachter, zie de tabel hieronder |
+| `wifi: je netwerk is te horen: kanaal …, … dBm, beveiliging …` | ⚠️ | de node ziet je wifi wel, maar komt er niet op. Kijk naar de reden en naar de beveiliging. Meer regels = meer zenders met dezelfde naam |
+| `wifi: je netwerk is niet te horen op 2,4 GHz (…)` | ❌ | te ver weg, 2,4 GHz staat uit, of de naam klopt niet precies (ook hoofdletters tellen) |
+| `wifi: let op, het wachtwoord begint of eindigt met een spatie` | ⚠️ | vaak meegekomen met kopiëren. Typ het wachtwoord opnieuw |
 | `wifi: eigen netwerk MC7580-Setup aan, open http://192.168.4.1` | ⚠️ | verbind met dat netwerk en open het adres om je wifi in te stellen |
 | `wifi: verbinding weg, …` | ⚠️ | je wifi viel weg terwijl de node aan stond. De node probeert het zelf opnieuw |
 | `wifi: weer verbonden` | ✅ | het is vanzelf goed gekomen. Zie je dit vaak, dan is het signaal zwak |
+| `wifi: opnieuw verbinden` | ⚠️ | het lukte niet vanzelf, of het netwerk leek verbonden maar deed niets. De node probeert het zelf opnieuw, elke paar minuten |
 | `wifi: al een minuut weg, noodnetwerk MC7580 aan, open http://192.168.4.1` | ⚠️ | de node is via zijn eigen netwerk bereikbaar en zoekt elke 2 minuten of je wifi terug is |
 | `wifi: je netwerk is er weer, verbinden` | ✅ | de node probeert het |
 | `wifi: terug, noodnetwerk uit` | ✅ | alles is weer normaal |
@@ -196,6 +223,7 @@ De reden achter `verbinden lukt niet` en `verbinding weg`:
 |---|---|---|
 | `NTP: tijd gezet via internet (…)` | ✅ | de klok loopt gelijk |
 | `NTP: tijd gezet via je router (…)` | ✅ | ook goed: internet antwoordde niet, je router wel |
+| `NTP: vier uur geen antwoord, andere server` | ⚠️ | de klok loopt door. De node vraagt het aan een andere server en verbindt de wifi zo nodig opnieuw |
 | `NTP: … antwoordt niet` | ⚠️ | deze server zweeg 20 seconden, de volgende is aan de beurt. Alleen een probleem als er geen `tijd gezet` op volgt |
 | `NTP: klok voorlopig gezet via de telefoon` | ✅ | de pagina gaf de tijd van je telefoon door. Prima om mee te chatten; de node blijft een tijdserver zoeken |
 | `NTP: … geeft een onmogelijke tijd, overgeslagen` | ⚠️ | die server, meestal je router, weet zelf niet hoe laat het is. Controleer de tijd in je router |

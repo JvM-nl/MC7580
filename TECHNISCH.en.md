@@ -151,6 +151,7 @@ This is what really goes over the air. If you wonder "why does this not arrive?"
 ## Groups, region and range
 - A hashtag group gets its key from the name (`#hiking`); a private group uses a key of its own. `public` is MeshCore's public group.
 - The **region** (scope) is a filter for repeaters: a message with region `nl-ut` is only forwarded by repeaters that know that region (MeshCore 1.10 or newer). The node puts the chosen region on everything it sends as a flood: group messages, adverts and private messages that go as a flood. A private message that goes through a known route has no region. **Every group has its own region**: the node remembers which region belongs to each group (in flash, `/gscope`, so also after a restart). The **default region** (Settings) applies to private messages, adverts and groups without their own region. The list of regions in the region menu is your own list, the same for every group; it is kept with the favourites on the node (`/favs.json`), so it is the same on every phone.
+- **Transmit budget.** In the band 869.4 to 869.65 MHz a transmitter may send at most 10% of the time: 6 minutes per hour. The node guards this itself and never goes over it in any hour, not even right after a restart. It can send for about half a minute in a row; after that a good 5 seconds per minute are added and a message waits a moment if needed. In normal use you do not notice: a message takes less than a second at SF7 and 62.5 kHz. This is fixed and not a setting.
 - If your adverts or messages do not arrive while the receiver is in range, try the same region as the repeaters in your neighbourhood.
 - A group or region you are in at that moment can also be deleted. The page then first steps to another group (the first favourite that is on, otherwise `public`; for a region: no region) and then erases the old one.
 - **Path hash size** (Settings → Berichten, with Expert on): a message that goes through the mesh as a flood notes a piece of each repeater's key along the way. By default 2 bytes per repeater, so at most 32 hops (the room for the path is 64 bytes). With 1 byte that is 64 hops, with 3 bytes 21. More bytes means less chance that two repeaters with the same hash are mixed up. Choose 1 byte if repeaters in your neighbourhood do not pass on your messages: older repeater firmware cannot handle longer paths.
@@ -195,12 +196,12 @@ A background tab does not ask for new messages by itself. When *Browsermeldingen
 ## Storage and limits
 | What | Where | How much |
 |---|---|---|
-| Group messages | node working memory | 200 messages in total; when full the oldest of ordinary groups go first, then of favourites |
+| Group messages | node working memory | 200 messages in total; when full, what a phone has already fetched goes first (it keeps 120 per group itself), then the oldest of the group that is furthest above its share. A group with a star may keep one and a half times as many as an ordinary group; what a quiet group does not use goes to the busy groups. Private messages stay longest. A red number in the list means that unread messages were deleted |
 | Groups in the background | node | up to 8 groups |
 | Private conversations (name and key) | node flash | at most 6 |
 | Path hash size | node flash | 1, 2 or 3 bytes (default 2) |
 | Private messages | node working memory; copy on your phone | on the phone the newest 120 per conversation |
-| Heard adverts | node working memory; copy on your phone | node 64, phone 200 |
+| Heard adverts | node working memory; copy on your phone | node 64, phone 400 |
 | Settings, key, favourites | node flash | |
 
 ## Console

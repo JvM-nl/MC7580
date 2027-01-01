@@ -10,7 +10,7 @@ namespace mesh {
 
 #define MAX_RX_DELAY_MILLIS        32000  // 32 seconds
 #define MIN_TX_BUDGET_RESERVE_MS   100    // min budget (ms) required before allowing next TX
-#define MIN_TX_BUDGET_AIRTIME_DIV  2      // require at least 1/N of estimated airtime as budget before TX
+#define MIN_TX_BUDGET_AIRTIME_DIV  1      // MC7580: 1 instead of 2, so there is always budget for a whole packet and the limit is never exceeded
 
 #ifndef NOISE_FLOOR_CALIB_INTERVAL
   #define NOISE_FLOOR_CALIB_INTERVAL   2000     // 2 seconds
@@ -133,6 +133,8 @@ void Dispatcher::loop() {
   if (getAGCResetInterval() > 0 && millisHasNowPassed(next_agc_reset_time)) {
     _radio->resetAGC();
     next_agc_reset_time = futureMillis(getAGCResetInterval());
+  } else if (getAGCResetInterval() <= 0) {
+    next_agc_reset_time = _ms->getMillis();   // MC7580: keep it recent, see checkSend()
   }
 
   // check inbound (delayed) queue
@@ -273,11 +275,18 @@ void Dispatcher::processRecvPacket(Packet* pkt) {
 }
 
 void Dispatcher::checkSend() {
-  if (_mgr->getOutboundCount(_ms->getMillis()) == 0) return;
+  if (_mgr->getOutboundCount(_ms->getMillis()) == 0) {
+    // MC7580: nothing to send, so keep this moment recent. Without a single transmission in 25 days it would count
+    // as "in the future" (see millisHasNowPassed), and then nothing could be sent for the next 25 days.
+    if (millisHasNowPassed(next_tx_time)) next_tx_time = _ms->getMillis();
+    return;
+  }
   
   updateTxBudget();
   
   uint32_t est_airtime = _radio->getEstAirtimeFor(MAX_TRANS_UNIT);
+  uint32_t full = (uint32_t)(getDutyCycleWindowMs() / (1.0f + getAirtimeBudgetFactor())) * MIN_TX_BUDGET_AIRTIME_DIV;
+  if (est_airtime > full) est_airtime = full;   // MC7580: extremely slow radio settings: wait for a full budget, not forever
   if (tx_budget_ms < est_airtime / MIN_TX_BUDGET_AIRTIME_DIV) {
     float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
     unsigned long needed = est_airtime / MIN_TX_BUDGET_AIRTIME_DIV - tx_budget_ms;

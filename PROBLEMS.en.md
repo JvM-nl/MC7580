@@ -8,6 +8,7 @@ Is something not working? You can solve most problems yourself with this page. L
 
 - [Try this first](#try-this-first)
 - [I cannot open the page](#i-cannot-open-the-page)
+- [As an app on your home screen](#as-an-app-on-your-home-screen)
 - [Wifi](#wifi)
 - [The clock: a red cross](#the-clock-a-red-cross)
 - [Messages](#messages)
@@ -36,6 +37,22 @@ Is something not working? You can solve most problems yourself with this page. L
 | You see the network `MC7580` | the emergency network: your wifi dropped while the node was on | wait until your wifi is back, or connect to it and open <http://192.168.4.1> |
 | A password screen (*This node is locked*) | the login password is on | log in. Lost it? See [Logging in](TECHNISCH.en.md#logging-in) |
 
+## As an app on your home screen
+
+**iPhone:** in Safari **Share → Add to Home Screen**. It opens as an app, there is nothing to set.
+
+**Android:** the browser usually only makes a shortcut that opens in a tab with an address bar. That is because the node uses plain `http` and not `https`. Full screen does work with the free, open source app [Native Alpha](https://github.com/cylonid/NativeAlphaForAndroid) (Android 9 or newer, also in Google Play):
+
+1. Install Native Alpha and open the app.
+2. Tap **+** at the bottom right.
+3. Under *Add Web App* enter the address of your node: `http://mc7580.local`. If you chose a host name yourself, use that one.
+4. Press Enter. You see the icon of MC7580. Tap **OK**.
+5. Open the app with the new icon. The first time you get the message *No HTTPS encryption*. Choose **Allow HTTP within this Web App**.
+
+The message is right: the traffic between your phone and the node is not encrypted separately. So use this on your own wifi. If `mc7580.local` does not work on your phone, enter the IP address of the node and give it a fixed address in your router.
+
+Native Alpha is someone else's app, not part of MC7580.
+
 ## Wifi
 
 ### What the node can handle
@@ -51,24 +68,26 @@ The Heltec contains an ESP32-S3. That chip is pickier about wifi than your phone
 Your phone often shows only one network name while the router sends it out on both 2.4 and 5 GHz. That is fine, as long as 2.4 GHz is on.
 
 ### It does not connect
-If connecting does not work within 20 seconds, the node starts its own network `MC7580-Setup`. Connect to it and open <http://192.168.4.1>. Since version 4.3, Settings → Wi-Fi tells you why it failed:
+The node first tries to connect the normal way for 20 seconds. If it hears your network but cannot join, it tries twice more: with WPA2 only, and then with WPA2 only and less transmit power. If nothing works, it starts its own network `MC7580-Setup` after about a minute. Connect to it and open <http://192.168.4.1>. Since version 4.3, Settings → Wi-Fi tells you why it failed:
 
 | The page says | Solution |
 |---|---|
 | the network was not found | check the name (capitals matter), move the node closer to the router and see whether 2.4 GHz is on |
-| the password is probably wrong | type the password again and check it with the eye button |
+| the password is probably wrong | type the password again and check it with the eye button (watch 0 and O, l and I). An extra network on your router often has its own password |
 | could not connect, check the password and whether your router works | restart the router. If that does not help, look at the settings below |
 
 ### Settings in your router
 If it still does not work, go through these points. Every router calls them something slightly different.
 
 1. **2.4 GHz is on**, with 802.11 b/g/n (sometimes called "compatible") and not "ax only" or "wifi 6 only".
-2. **Security is set to WPA2**, or to WPA2/WPA3 mixed.
+2. **Security is set to WPA2**, or to WPA2/WPA3 mixed. If your router also has a *PMF* setting (protected management frames, 802.11w), set it to *off* or *optional*, not to *required*.
 3. **The network is visible.** With a hidden name the node cannot find your wifi again by itself after a failure.
 4. **There is no filter for new devices** (MAC filter, access control).
 5. **The channel is 1, 6 or 11** if the node does not see the network.
 
 Do you prefer not to change your normal wifi? Many routers can create an **extra network**, only for 2.4 GHz with WPA2. Do turn off the option that keeps devices apart, otherwise your phone cannot reach the node.
+
+On the KPN Box 12 (Netherlands) this is under *Wifinetwerk → Extra wifinetwerk*. Turn on *Extra wifinetwerk 2,4 GHz* and choose WPA2-Personal under *Beveiliging*.
 
 ### Wifi drops or is slow
 - The wifi icon at the top shows how well the node hears your router. One or two bars is little: put the node somewhere else. Half a metre can already make a difference.
@@ -99,7 +118,7 @@ A green tick ✓ behind the time means the node got the right time from a time s
 
 | What you see | What it means | What to do |
 |---|---|---|
-| *No answer from the repeater* | too far away, off, or the password is wrong: a repeater does not say that a password is wrong, it stays silent | first try *Ping* under Contact info. If it answers that, check the password and the [clock](#the-clock-a-red-cross) |
+| *No answer from the repeater* | too far away, off, or the password is wrong: a repeater does not say that a password is wrong, it stays silent | first try *Ping* on the screen of the repeater. If it answers that, check the password and the [clock](#the-clock-a-red-cross) |
 | *logged out* in red | the node lost the session, usually after a restart | if the password is saved, it logs in again by itself on the next request. Otherwise tap *Admin* |
 | *Logged in, but not as admin* | you used the guest password | log in with the admin password |
 | *No confirmation received* | the command was sent, but the answer did not come back | read the setting again before you send it once more |
@@ -127,7 +146,7 @@ Do you have your **own ntfy server** and an iPhone? If notifications only arrive
 |---|---|
 | The page says this is the file for flashing the first time | choose the file with `upgrade` in its name |
 | The page says the file is for another board (V3 or V4) | choose the file for your board |
-| The node stops responding during an update | wait two minutes and open the page again. If it stays away, unplug the node for a moment. If it still does not start, flash it over USB with the `merged` file |
+| The node stops responding during an update | wait two minutes and open the page again. If it stays away, unplug the node for a moment. If it still does not start, flash it over USB with the `merged` file ([how to](README.en.md#flashing)). That also erases your key and settings |
 | After an update the page is still the old one | close the page completely and open it again |
 | The node keeps restarting | look in the log for the line [`herstart door`](#starting) |
 
@@ -145,7 +164,7 @@ Good to know:
 ```
 [0s] start MC7580 v4.4 69863f1                            version and build number
 [0s] herstart door: stroom aan (code 1)                   why it started: power on
-[3s] wifi: verbonden, adres 192.168.1.20, signaal -55 dBm on your wifi, with this address
+[3s] wifi: verbonden, adres 192.168.1.20, signaal -55 dBm, beveiliging WPA2, kanaal 6   on your wifi, with this address
 [3s] web: pagina is bereikbaar                            the page can be opened
 [4s] klaar, groep #gelderland, regio nl-ge                ready, with this group and region
 [9s] NTP: tijd gezet via internet (ntppool1.time.nl)      the clock is right
@@ -161,6 +180,7 @@ The time in front is left out here. ✅ is normal information, ⚠️ is somethi
 | `start MC7580 v… …` | ✅ | the version and the build number |
 | `herstart door: stroom aan` | ✅ | the power was switched on |
 | `herstart door: software-herstart` | ✅ | the node restarted by itself: after saving, after an update, or to try your wifi again |
+| `de node herstartte zelf: …` | ⚠️ | the node noticed that something was stuck (radio, memory, or nothing heard for a day) and started again. If it happens more often, [report it](#still-stuck) |
 | `herstart door: reset-knop` | ✅ | someone pressed the button |
 | `herstart door: spanning te laag (brownout)` | ❌ | too little power. Use another (short) USB cable and another adapter, and do not use the port of a keyboard or hub |
 | `herstart door: CRASH (…)` | ❌ | an error in the firmware. Once is no disaster. If it happens more often, [report it](#still-stuck) together with the log |
@@ -172,12 +192,19 @@ The time in front is left out here. ✅ is normal information, ⚠️ is somethi
 ### Wifi in the log
 | Line | | Meaning and solution |
 |---|---|---|
-| `wifi: verbonden, adres …, signaal … dBm` | ✅ | connected; this is the address of the node. A signal down to -67 is good, below -75 is weak |
+| `wifi: verbonden, adres …, signaal … dBm, beveiliging …, kanaal …` | ✅ | connected; this is the address of the node. A signal down to -67 is good, below -75 is weak. The security is what your router offers: with `WPA2/WPA3` the node chooses one of the two |
 | `wifi: nog niet ingesteld` | ✅ | no wifi has been chosen yet. Normal at the first start |
-| `wifi: verbinden lukt niet, …` | ❌ | no connection within 20 seconds. The reason follows, see the table below |
+| `wifi: gewoon verbinden lukt niet, …` | ⚠️ | the first attempt failed. The node tries other ways by itself. The end of the line tells how many characters the saved password has (never the password itself): if that number is wrong, type it again |
+| `wifi: nog een poging (alleen WPA2)` | ⚠️ | another attempt, WPA2 only. If `verbonden (alleen WPA2)` follows, all is well: your router and the node did not agree on WPA3 or PMF |
+| `wifi: nog een poging (alleen WPA2, minder zendvermogen)` | ⚠️ | another attempt, WPA2 only and less transmit power. If this works, also try another USB cable or adapter |
+| `wifi: verbinden lukt niet, …` | ❌ | none of the attempts worked. The reason follows, see the table below |
+| `wifi: je netwerk is te horen: kanaal …, … dBm, beveiliging …` | ⚠️ | the node does hear your wifi but cannot join. Look at the reason and at the security. More lines = more access points with the same name |
+| `wifi: je netwerk is niet te horen op 2,4 GHz (…)` | ❌ | your network is not heard: too far away, 2.4 GHz is off, or the name is not exactly right (capitals count) |
+| `wifi: let op, het wachtwoord begint of eindigt met een spatie` | ⚠️ | the password starts or ends with a space, often picked up when copying. Type it again |
 | `wifi: eigen netwerk MC7580-Setup aan, open http://192.168.4.1` | ⚠️ | connect to that network and open the address to set up your wifi |
 | `wifi: verbinding weg, …` | ⚠️ | your wifi dropped while the node was on. The node keeps trying by itself |
 | `wifi: weer verbonden` | ✅ | it solved itself. If you see this often, the signal is weak |
+| `wifi: opnieuw verbinden` | ⚠️ | it did not come back by itself, or the network looked connected but did nothing. The node tries again on its own, every few minutes |
 | `wifi: al een minuut weg, noodnetwerk MC7580 aan, open http://192.168.4.1` | ⚠️ | the node can be reached on its own network and looks every 2 minutes whether your wifi is back |
 | `wifi: je netwerk is er weer, verbinden` | ✅ | your network is back and the node is trying it |
 | `wifi: terug, noodnetwerk uit` | ✅ | everything is back to normal |
@@ -198,6 +225,7 @@ The reason behind `verbinden lukt niet` (cannot connect) and `verbinding weg` (c
 |---|---|---|
 | `NTP: tijd gezet via internet (…)` | ✅ | the clock is right |
 | `NTP: tijd gezet via je router (…)` | ✅ | also fine: the internet did not answer, your router did |
+| `NTP: vier uur geen antwoord, andere server` | ⚠️ | the clock keeps running. The node asks another server and reconnects the wifi if needed |
 | `NTP: … antwoordt niet` | ⚠️ | this server stayed silent for 20 seconds, the next one gets its turn. Only a problem if no `tijd gezet` follows |
 | `NTP: klok voorlopig gezet via de telefoon` | ✅ | the page passed on the time of your phone. Fine for chatting; the node keeps looking for a time server |
 | `NTP: … geeft een onmogelijke tijd, overgeslagen` | ⚠️ | that server, usually your router, does not know the time itself. Check the time in your router |
